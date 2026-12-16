@@ -397,6 +397,9 @@ export function LoginForm({ shopName, shopSubtitle, logoDataUrl, primaryColor, s
                   // input hidden, and a required invisible input is a form the
                   // browser refuses to submit without saying why.
                   required={hasTotp}
+                  // The one field on this step, and the reason somebody is on
+                  // it: nothing is skipped, because there is nothing else.
+                  // eslint-disable-next-line jsx-a11y/no-autofocus
                   autoFocus={hasTotp}
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
@@ -505,6 +508,9 @@ export function LoginForm({ shopName, shopSubtitle, logoDataUrl, primaryColor, s
                 type="email"
                 autoComplete="email"
                 required
+                // The first and only field of the first screen: focusing it
+                // saves a Tab and hides nothing from anyone reading the page.
+                // eslint-disable-next-line jsx-a11y/no-autofocus
                 autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

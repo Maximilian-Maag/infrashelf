@@ -148,6 +148,15 @@ export function Header({
               {userName && <span className="text-xs">{userName}</span>}
               <span className="text-sm font-semibold">{t('myAccount', lang)}</span>
             </summary>
+            {/*
+              * Not an interaction of its own: everything inside is a link or a
+              * button, and this closes the menu once one is used. Activating a
+              * link from the keyboard raises a click too, so the keyboard path
+              * reaches this handler by the same route the mouse does — the rule
+              * is asking for a key handler this element does not need, because
+              * it never takes focus.
+              */}
+            {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
             <div
               className="absolute right-0 top-full mt-1 w-52 bg-white border border-slate-200 rounded-xl shadow-xl z-50 py-1"
               onClick={() => { if (accountRef.current) accountRef.current.open = false }}

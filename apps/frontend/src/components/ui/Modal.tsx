@@ -64,6 +64,12 @@ export function Modal({ open, onClose, title, ariaLabel, children, size = 'md', 
   }, [onClose])
 
   return (
+    /*
+     * Clicking the backdrop closes; Escape is native to <dialog> and closes
+     * through the `close` event handled above, so the keyboard path exists and
+     * is the one the browser owns.
+     */
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <dialog
       ref={dialogRef}
       aria-labelledby={title ? titleId : undefined}

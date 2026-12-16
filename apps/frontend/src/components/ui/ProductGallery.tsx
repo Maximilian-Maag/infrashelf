@@ -78,6 +78,13 @@ export function ProductGallery({ productId, images, lang }: Props) {
     setIndex((i) => (i + delta + images.length) % images.length)
 
   return (
+    /*
+     * A group of real buttons rather than a control: the arrow keys move the
+     * selection while focus stays on whichever thumbnail the reader is on, and
+     * every thumbnail is a <button> that does the same thing when pressed. The
+     * rule cannot see that the listener here delegates rather than interacts.
+     */
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       className="flex h-full flex-col gap-3"
       role="group"

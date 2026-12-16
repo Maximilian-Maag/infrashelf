@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import nextCoreWebVitals from 'eslint-config-next/core-web-vitals'
 import nextTypescript from 'eslint-config-next/typescript'
+import jsxA11y from 'eslint-plugin-jsx-a11y'
 
 /**
  * ESLint flat config, replacing `.eslintrc.json` driven by `next lint` — which is
@@ -36,6 +37,31 @@ const config = [
   },
   ...nextCoreWebVitals,
   ...nextTypescript,
+  {
+    // `eslint-config-next` already registers the `jsx-a11y` plugin — it turns on
+    // a handful of its rules — so this adds the rest of the recommended set to
+    // the same instance rather than redefining it.
+    //
+    // Switched on, counted against the tree, and kept where the count was zero or
+    // where every finding was worth answering: 21 findings, 21 answered below or
+    // on the line that produced them. The five that survive are the four
+    // delegation cases (`Header`, `LanguageSwitcher`, `Modal`, `ProductGallery`
+    // each carry a listener on a wrapper whose real controls are inside it) and
+    // the two `autoFocus`es on the login form, and every one of them says why on
+    // its own line rather than in an off switch here.
+    files: ['**/*.tsx'],
+    rules: jsxA11y.flatConfigs.recommended.rules,
+  },
+  {
+    // `aria-role` reads a `role` prop as an ARIA attribute wherever it appears,
+    // and half this tree's components take a *business* role — `role="root"`,
+    // `role="project_manager"` — whose values are not roles. The twelve findings
+    // were all of that shape and all in test files, so the rule is switched off
+    // there and stays on for the product code, where a `role` attribute is ARIA
+    // and a wrong one is a defect.
+    files: ['**/*.test.tsx', '**/*.test.ts'],
+    rules: { 'jsx-a11y/aria-role': 'off' },
+  },
   {
     /*
      * ON, and the thirty files that used to trip it are gone (#418).

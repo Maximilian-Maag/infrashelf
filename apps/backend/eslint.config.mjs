@@ -174,6 +174,22 @@ const config = [
       "no-constant-binary-expression": "error"
     },
   },
+  {
+    // `jsx-a11y/aria-role` reads a `role` prop as an ARIA attribute wherever it
+    // appears, and half this tree's components take a *business* role —
+    // `role="root"`, `role="project_manager"` — whose values are not roles. The
+    // twelve findings it produced were all that shape and all in test files, so
+    // it is switched off there and stays on for the product code, where a `role`
+    // attribute IS ARIA and a wrong one is a defect.
+    //
+    // Present in the backend for the same reason the rest of these blocks are:
+    // `eslint_configs_agree` in policy/duplication.rego compares the two flat
+    // configs rule for rule, and this server has no JSX for the rule to read —
+    // which is exactly why leaving it out here would be invisible until the day
+    // somebody adds a `.tsx` to it.
+    files: ['**/*.test.tsx', '**/*.test.ts'],
+    rules: { 'jsx-a11y/aria-role': 'off' },
+  },
 ]
 
 export default config
