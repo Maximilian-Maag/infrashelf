@@ -33,6 +33,9 @@ import userEvent from '@testing-library/user-event'
 import { ProductGallery } from './ui/ProductGallery'
 import { ProductSpecs } from './ui/ProductSpecs'
 import { SizeSwatches } from './forms/SizeSwatches'
+import { SectionError } from './ui/SectionError'
+import { LanguageSwitcher } from './layout/LanguageSwitcher'
+import { Header } from './layout/Header'
 
 /**
  * Component-level accessibility checks (issue #102).
@@ -51,8 +54,15 @@ import { SizeSwatches } from './forms/SizeSwatches'
  * computation, aria references — is exactly what this catches.
  */
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
-vi.mock('@/lib/api', () => ({ post: vi.fn(), del: vi.fn() }))
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/',
+  useSearchParams: () => new URLSearchParams(),
+}))
+vi.mock('@/lib/api', () => ({ post: vi.fn(), del: vi.fn(), get: vi.fn() }))
+// What `Header` reaches for and nothing else here does.
+vi.mock('next-auth/react', () => ({ signOut: vi.fn() }))
+vi.mock('@/lib/serviceWorker', () => ({ clearServiceWorkerCaches: vi.fn() }))
 
 // jsdom does not implement the native <dialog> methods.
 beforeAll(() => {
@@ -856,5 +866,60 @@ describe('SizeSwatches', () => {
     expect(
       await check(<SizeSwatches sizes={sizes} value="XL" onChange={() => {}} lang="en" />),
     ).toHaveNoViolations()
+  })
+})
+
+/**
+ * The three surfaces the gate never sees (issue #612).
+ *
+ * The e2e gate scans pages that loaded: `settled()` asserts the skeletons are
+ * gone and the body has text, which is the happy path by construction. A failure
+ * panel, an account menu and a language popover are therefore never on screen
+ * when axe runs — the same blind spot the `Toast` case above was written for.
+ */
+describe('SectionError', () => {
+  it('is announced as an error and keeps the technical reason readable', async () => {
+    // The only failure surface in the app — fifteen pages render it — and the
+    // one thing a scan of a healthy database can never reach.
+    const results = await check(<SectionError error="HTTP 502: Bad Gateway" lang="en" />)
+    expect(results).toHaveNoViolations()
+    // `Alert` carries the live region; without it a section that streams in
+    // after the rest of the page is painted silently (WCAG 4.1.3).
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByText('HTTP 502: Bad Gateway')).toBeTruthy()
+  })
+
+  it('renders nothing rather than an empty alert when there is no error', () => {
+    const { container } = render(<SectionError error={null} lang="en" />)
+    expect(container.innerHTML).toBe('')
+  })
+})
+
+describe('Header', () => {
+  it('is accessible with the account menu open', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<Header userName="Root Admin" lang="en" />)
+
+    await user.click(screen.getByText(/my account/i))
+    const panel = document.querySelector('details')
+    expect(panel?.hasAttribute('open'), 'the account menu did not open').toBe(true)
+
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('LanguageSwitcher', () => {
+  it('is accessible with the language menu open', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<LanguageSwitcher lang="en" />)
+
+    const toggle = document.querySelector('button[aria-expanded]') as HTMLButtonElement | null
+    expect(toggle, 'no language toggle').not.toBeNull()
+    await user.click(toggle as HTMLButtonElement)
+
+    // Twenty-five options in a three-column grid, each two lines of small type:
+    // the state the colour-only-selection probe opens but never scans.
+    expect(document.querySelectorAll('button[aria-current], button[lang], span[lang]').length).toBeGreaterThan(10)
+    expect(await axeOn(container)).toHaveNoViolations()
   })
 })
