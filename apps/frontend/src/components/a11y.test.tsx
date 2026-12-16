@@ -62,8 +62,12 @@ import { TemplateSourceFields, emptyTemplateSource } from './forms/TemplateSourc
  * computation, aria references — is exactly what this catches.
  */
 
+// One router object, hoisted so the mock factory can see it: a test that needs
+// to hold a transition open has to reach the same `refresh` the component calls,
+// and a fresh object per `useRouter()` call puts it out of reach.
+const router = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }))
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => router,
   usePathname: () => '/',
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -989,17 +993,28 @@ describe('RefreshButton', () => {
     cleanup()
     expect(await check(<RefreshButton />)).toHaveNoViolations()
 
-    // Mid-refresh is the state the button spends its time in on a slow page,
-    // and the one where a spinner can replace the label and leave it nameless.
+    // Mid-refresh is the state the button spends its time in on a slow page, and
+    // the one where a spinner can replace the label and leave it nameless. It is
+    // reached by holding the transition open the same way RefreshButton's own
+    // test does: `router.refresh()` returns void, so the pending state is the
+    // transition's, and the promise is what keeps it from finishing.
+    let release: () => void = () => {}
+    router.refresh.mockImplementation(() => {
+      throw new Promise<void>((resolve) => {
+        release = resolve
+      })
+    })
+
     const { container } = fresh(<RefreshButton />)
     const button = screen.getByRole('button')
-    const before = button.getAttribute('aria-label') ?? button.textContent
     await userEvent.click(button)
-    // Whatever it says while it works, it says something: a spinner that
-    // replaces the label with an icon is how a refresh button loses its name.
-    expect(button.getAttribute('aria-label') ?? button.textContent).toBe(before)
+    await vi.waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'), { timeout: 5000 })
+
     expect(button).toHaveAccessibleName(/.+/)
+    expect(button.textContent).toMatch(/refreshing/i)
     expect(await axeOn(container)).toHaveNoViolations()
+    release()
+    router.refresh.mockReset()
   })
 })
 
@@ -1058,10 +1073,10 @@ describe('TemplateSourceFields', () => {
     const { container } = fresh(
       <TemplateSourceFields value={value} onChange={vi.fn()} onError={vi.fn()} lang="en" />,
     )
-    for (const control of container.querySelectorAll('input, select')) {
-      // A picker with no name is the failure this checks for; every one of the
-      // four is a choice the reader cannot make from a screen reader otherwise.
-      expect(control.getAttribute('aria-label') ?? control.id).toBeTruthy()
+    // Each of the four, by the name a screen reader reads — all of them, because
+    // a loop over whatever happens to be there would still pass with one missing.
+    for (const name of [/ci source/i, /^repository$/i, /^branch$/i, /template path/i]) {
+      expect(screen.getByLabelText(name), String(name)).toBeTruthy()
     }
     expect(await axeOn(container)).toHaveNoViolations()
   })
