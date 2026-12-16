@@ -1543,3 +1543,45 @@ test.describe('Accessibility — AAA clauses with no axe rule', () => {
     await expect(trail.locator('span[aria-hidden="true"]')).toHaveCount(2)
   })
 })
+
+/*
+ * States no page scan reaches (issue #612).
+ *
+ * Every other scan in this file loads a page and judges it — which means the
+ * happy path, because `settled()` asserts the skeletons are gone and the body
+ * has text. The header's account menu and the language popover only exist after
+ * a click, so nothing has ever run axe over either of them, and contrast inside
+ * a popover is the half the component tests cannot check at all: jsdom has no
+ * layout, so `color-contrast` comes back "incomplete" and the component suite
+ * switches it off.
+ *
+ * The failure the toast case in `components/a11y.test.tsx` was written for, one
+ * level up.
+ */
+test.describe('Accessibility — surfaces that are only on screen after a click', () => {
+  test('the account menu is clean once it is open', async ({ page }) => {
+    await page.goto('/')
+    await settled(page, '/')
+
+    // Opened by clicking the summary the user clicks, not by setting `open` on
+    // the element: the panel's state (including its focus handling) is part of
+    // what is being judged.
+    await page.locator('header summary').filter({ visible: true }).first().click()
+    await expect(page.locator('header details[open]')).toBeVisible()
+
+    await expectAccessible(page, '/ — account menu open')
+  })
+
+  test('the language menu is clean once it is open', async ({ page }) => {
+    await page.goto('/')
+    await settled(page, '/')
+
+    const toggle = page.locator('header button[aria-expanded]').filter({ visible: true }).first()
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    // Twenty-five options in a three-column grid at 10-12px. The probe further
+    // up opens this menu to count `aria-current`; this is the scan it never got.
+    await expectAccessible(page, '/ — language menu open')
+  })
+})
