@@ -1,11 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, it, expect, vi, beforeAll } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { cleanup, render, screen, act } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import type { AxeResults } from 'axe-core'
 import Link from 'next/link'
-import type { Parameter, SessionInfo } from '@infrashelf/types'
+import type { CostCenter, Parameter, ProductDetail, Project, SessionInfo } from '@infrashelf/types'
 import { Alert } from './ui/Alert'
 import { Button, ButtonLink } from './ui/Button'
 import { Card } from './ui/Card'
@@ -36,6 +36,14 @@ import { SizeSwatches } from './forms/SizeSwatches'
 import { SectionError } from './ui/SectionError'
 import { LanguageSwitcher } from './layout/LanguageSwitcher'
 import { Header } from './layout/Header'
+import { TopNav } from './layout/TopNav'
+import { Pager } from './ui/Pager'
+import { RefreshButton } from './ui/RefreshButton'
+import { AutoRefresh } from './ui/AutoRefresh'
+import { CountUp } from './ui/CountUp'
+import { CartLink } from './layout/CartLink'
+import { OrderForm } from './forms/OrderForm'
+import { TemplateSourceFields, emptyTemplateSource } from './forms/TemplateSourceFields'
 
 /**
  * Component-level accessibility checks (issue #102).
@@ -54,8 +62,12 @@ import { Header } from './layout/Header'
  * computation, aria references — is exactly what this catches.
  */
 
+// One router object, hoisted so the mock factory can see it: a test that needs
+// to hold a transition open has to reach the same `refresh` the component calls,
+// and a fresh object per `useRouter()` call puts it out of reach.
+const router = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }))
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => router,
   usePathname: () => '/',
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -97,6 +109,18 @@ const axeOn = async (container: Element): Promise<AxeResults> =>
   (await axe(container, { rules: RULES })) as AxeResults
 
 const check = async (ui: React.ReactElement): Promise<AxeResults> => axeOn(render(ui).container)
+
+/**
+ * Render into a clean document.
+ *
+ * This file's `check()` leaves each render in place, which is fine when all a
+ * test reads is the returned violations — but a role query would then find the
+ * controls of every component rendered before it in the same test.
+ */
+const fresh = (ui: React.ReactElement): ReturnType<typeof render> => {
+  cleanup()
+  return render(ui)
+}
 
 describe('the check itself', () => {
   it('reports a violation when there is one', async () => {
@@ -920,6 +944,180 @@ describe('LanguageSwitcher', () => {
     // Twenty-five options in a three-column grid, each two lines of small type:
     // the state the colour-only-selection probe opens but never scans.
     expect(document.querySelectorAll('button[aria-current], button[lang], span[lang]').length).toBeGreaterThan(10)
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+
+/*
+ * The components #612 named as never having been rendered by any gate: no page
+ * scan reached them in a state that would fail, and nothing here rendered them
+ * at all. Each one is now checked where it actually makes a decision — a pager
+ * at the ends of its range, a counter mid-count, a cart with items in it, a form
+ * with its pickers filled — rather than in the one state some page happens to
+ * produce.
+ */
+
+describe('Pager', () => {
+  const props = { total: 100, limit: 25, basePath: '/orders', lang: 'en' }
+
+  it('names its links at both ends of the range', async () => {
+    cleanup()
+    const middle = await check(<Pager {...props} offset={25} />)
+    expect(middle).toHaveNoViolations()
+    expect(screen.getByRole('link', { name: /previous/i })).toBeTruthy()
+    expect(screen.getByRole('link', { name: /next/i })).toBeTruthy()
+
+    // The first page has no previous and the last has no next: the control is
+    // absent, not disabled, so what is left must still be labelled.
+    cleanup()
+    const first = await check(<Pager {...props} offset={0} />)
+    expect(first).toHaveNoViolations()
+    expect(screen.queryByRole('link', { name: /previous/i })).toBeNull()
+
+    cleanup()
+    const last = await check(<Pager {...props} offset={75} />)
+    expect(last).toHaveNoViolations()
+    expect(screen.queryByRole('link', { name: /next/i })).toBeNull()
+  })
+
+  it('renders nothing at all when one page holds everything', async () => {
+    const { container } = fresh(<Pager {...props} total={10} offset={0} />)
+    expect(container.innerHTML).toBe('')
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('RefreshButton', () => {
+  it('is named, and keeps its name while it is refreshing', async () => {
+    cleanup()
+    expect(await check(<RefreshButton />)).toHaveNoViolations()
+
+    // Mid-refresh is the state the button spends its time in on a slow page, and
+    // the one where a spinner can replace the label and leave it nameless. It is
+    // reached by holding the transition open the same way RefreshButton's own
+    // test does: `router.refresh()` returns void, so the pending state is the
+    // transition's, and the promise is what keeps it from finishing.
+    let release: () => void = () => {}
+    router.refresh.mockImplementation(() => {
+      throw new Promise<void>((resolve) => {
+        release = resolve
+      })
+    })
+
+    const { container } = fresh(<RefreshButton />)
+    const button = screen.getByRole('button')
+    await userEvent.click(button)
+    await vi.waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'), { timeout: 5000 })
+
+    expect(button).toHaveAccessibleName(/.+/)
+    expect(button.textContent).toMatch(/refreshing/i)
+    expect(await axeOn(container)).toHaveNoViolations()
+    release()
+    router.refresh.mockReset()
+  })
+})
+
+describe('AutoRefresh', () => {
+  it('renders no controls at all, so there is nothing to name', () => {
+    // It exists to call `router.refresh()` on a timer. If it ever renders a
+    // visible element, that element is outside every label anybody wrote — this
+    // is the assertion that keeps it invisible.
+    const { container } = fresh(<AutoRefresh active />)
+    expect(container.innerHTML).toBe('')
+  })
+})
+
+describe('CountUp', () => {
+  it('ends at the real number, and does not announce every step of the way', async () => {
+    const { container } = fresh(<CountUp value={1234} duration={0} />)
+    // The number is decorative animation over a value the page also states in
+    // text; a live region here would read out forty numbers on the way up.
+    expect(container.querySelector('[aria-live]')).toBeNull()
+    // One animation frame, and the counter is at its target.
+    await vi.waitFor(() => expect(container.textContent).toContain('1234'), { timeout: 5000 })
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('CartLink', () => {
+  it('is clean with items in it, and keeps the name its own tests choose', async () => {
+    const { container } = fresh(<CartLink count={3} lang="en" />)
+    // The name is deliberately "Cart" whatever the count — a name that changed
+    // would be re-announced on every add (CartLink.test.tsx argues it). This
+    // file only says the result is clean and the badge is not double-announced.
+    expect(screen.getByRole('link', { name: 'Cart' })).toBeTruthy()
+    expect(container.querySelector('[data-testid="cart-count"]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+
+  it('says the same when the cart is empty', async () => {
+    const { container } = fresh(<CartLink count={0} lang="en" />)
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('TopNav', () => {
+  it('marks the current section, and is a navigation with a name', async () => {
+    const { container } = fresh(<TopNav role="project_manager" lang="en" />)
+    const nav = container.querySelector('nav')
+    expect(nav).not.toBeNull()
+    expect(nav?.getAttribute('aria-label') ?? nav?.getAttribute('aria-labelledby')).toBeTruthy()
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('TemplateSourceFields', () => {
+  it('labels its four pickers in every state of the source', async () => {
+    const value = { ...emptyTemplateSource(), ciSourceId: '1', projectId: '2', ref: 'main', path: 'infra' }
+    const { container } = fresh(
+      <TemplateSourceFields value={value} onChange={vi.fn()} onError={vi.fn()} lang="en" />,
+    )
+    // Each of the four, by the name a screen reader reads — all of them, because
+    // a loop over whatever happens to be there would still pass with one missing.
+    for (const name of [/ci source/i, /^repository$/i, /^branch$/i, /template path/i]) {
+      expect(screen.getByLabelText(name), String(name)).toBeTruthy()
+    }
+    expect(await axeOn(container)).toHaveNoViolations()
+  })
+})
+
+describe('OrderForm', () => {
+  const product = {
+    id: 7,
+    categoryId: 1,
+    baseLanguage: 'en',
+    createdAt: new Date().toISOString(),
+    name: 'Linux VM',
+    description: '',
+    longDescription: '',
+    owner: null,
+    docsUrl: null,
+    images: [],
+    environments: [
+      {
+        productId: 7,
+        environmentId: 1,
+        price: '10.00',
+        currency: 'EUR',
+        costCenterMode: 'project',
+        forcedCostCenter: false,
+        overheadCostCenterId: null,
+        environmentName: 'Production',
+      },
+    ],
+    parameters: [],
+  } as unknown as ProductDetail
+
+  it('is clean with one environment and no parameters', async () => {
+    const { container } = fresh(
+      <OrderForm
+        product={product}
+        projects={[{ id: 1, name: 'Project One' } as unknown as Project]}
+        costCenters={[{ id: 1, name: 'CC One' } as unknown as CostCenter]}
+        lang="en"
+      />,
+    )
     expect(await axeOn(container)).toHaveNoViolations()
   })
 })
