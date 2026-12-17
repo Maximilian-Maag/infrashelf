@@ -85,6 +85,9 @@ export function LanguageSwitcher({ lang }: Props) {
 
       {open && (
         <>
+          {/* The caught click is a convenience; Escape is the keyboard path and
+              has been since this was written (see the keydown listener above). */}
+          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div className="absolute right-0 top-full mt-2 z-50 bg-white rounded-xl shadow-xl border border-slate-200 p-3 w-72 animate-slide-down">
             <div className="grid grid-cols-3 gap-1 max-h-64 overflow-y-auto pr-1">

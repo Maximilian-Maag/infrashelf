@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import nextCoreWebVitals from 'eslint-config-next/core-web-vitals'
 import nextTypescript from 'eslint-config-next/typescript'
+import jsxA11y from 'eslint-plugin-jsx-a11y'
 
 /**
  * ESLint flat config, replacing `.eslintrc.json` driven by `next lint` — which is
@@ -173,6 +174,38 @@ const config = [
       "no-unsafe-optional-chaining": "error",
       "no-constant-binary-expression": "error"
     },
+  },
+  {
+    // The same block as the frontend's, and for the same reason
+    // `eslint_configs_agree` exists: the two files claim their rule blocks are
+    // identical, and a reader who checks one has to be able to believe the
+    // other. `eslint-config-next` registers the plugin in both apps, so this is
+    // the recommended set on the same instance rather than a second one.
+    //
+    // Inert here — this server has no `.tsx` — which is exactly why it is worth
+    // writing: the day somebody adds one, the rules are already on rather than
+    // silently absent, and nothing in the meantime reads as parity that is not.
+    // Note that `scripts/policy-facts.ts` only reads literal `rules: { … }`
+    // blocks, so this spread is outside what `make policy` compares; it is
+    // identical by construction instead.
+    files: ['**/*.tsx'],
+    rules: jsxA11y.flatConfigs.recommended.rules,
+  },
+  {
+    // `jsx-a11y/aria-role` reads a `role` prop as an ARIA attribute wherever it
+    // appears, and half this tree's components take a *business* role —
+    // `role="root"`, `role="project_manager"` — whose values are not roles. The
+    // twelve findings it produced were all that shape and all in test files, so
+    // it is switched off there and stays on for the product code, where a `role`
+    // attribute IS ARIA and a wrong one is a defect.
+    //
+    // Present in the backend for the same reason the rest of these blocks are:
+    // `eslint_configs_agree` in policy/duplication.rego compares the two flat
+    // configs rule for rule, and this server has no JSX for the rule to read —
+    // which is exactly why leaving it out here would be invisible until the day
+    // somebody adds a `.tsx` to it.
+    files: ['**/*.test.tsx', '**/*.test.ts'],
+    rules: { 'jsx-a11y/aria-role': 'off' },
   },
 ]
 
