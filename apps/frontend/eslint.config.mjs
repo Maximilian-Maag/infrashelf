@@ -42,6 +42,11 @@ const config = [
     // a handful of its rules — so this adds the rest of the recommended set to
     // the same instance rather than redefining it.
     //
+    // The backend carries the same block, inert because it has no `.tsx`:
+    // `eslint_configs_agree` only reads literal `rules: { … }` blocks, so a
+    // spread is outside what `make policy` can compare — the two are identical
+    // by construction instead, which is the stronger claim.
+    //
     // Switched on, counted against the tree, and kept where the count was zero or
     // where every finding was worth answering: 21 findings, 21 answered below or
     // on the line that produced them. The five that survive are the four
