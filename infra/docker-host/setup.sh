@@ -63,11 +63,10 @@ check_config_files() {
     missing=1
   fi
 
-  if [[ ! -f "$SCRIPT_DIR/nginx.conf" ]]; then
-    warn "nginx.conf not found — copying nginx.conf.example. Adjust server_name and cert paths."
-    cp "$SCRIPT_DIR/nginx.conf.example" "$SCRIPT_DIR/nginx.conf"
-    missing=1
-  fi
+  # No nginx.conf check: nginx.conf.template is mounted directly and rendered
+  # with SERVER_NAME at container start, so there is deliberately no copy to
+  # create here. A copied config drifted from the repository and nothing
+  # noticed (see the header of nginx.conf.template).
 
   if [[ ! -d "$SCRIPT_DIR/certs" ]]; then
     warn "certs/ directory not found — create it and place fullchain.pem and privkey.pem inside."

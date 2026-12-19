@@ -1,7 +1,14 @@
 # Docker host deployment — connects to real external systems via env vars.
 # Configure infra/docker-host/.env before starting — backend, frontend and
 # postgres all read it via env_file. (nginx takes no environment.)
-# Start with: docker compose -f infra/docker-compose.yml up -d
+#
+# POSTGRES_PASSWORD is interpolated into BOTH the backend's DATABASE_URL and the
+# database itself, and compose interpolates from the shell environment or a
+# `.env` beside this file — not from a service's `env_file`. So point compose at
+# the real file (below), or it stops with "POSTGRES_PASSWORD must be set" rather
+# than starting a stack whose backend cannot log in.
+#
+# Start with (from infra/): docker compose --env-file docker-host/.env up -d
 
 services:
 
@@ -20,8 +27,13 @@ services:
       - backend
     networks:
       - app
+    # node:22-alpine has no curl — busybox wget is what's actually available.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      # 127.0.0.1, not localhost: this image's `localhost` resolves to ::1, but
+      # the server only binds the IPv4 0.0.0.0. /api/ping, not /: an
+      # unauthenticated request to / redirects to NEXTAUTH_URL and wget follows
+      # redirects, out to the public origin.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -33,6 +45,12 @@ services:
       dockerfile: apps/backend/Dockerfile
     container_name: isf-backend
     env_file: ./docker-host/.env
+    environment:
+      # lib/db/client.ts reads DATABASE_URL, and .env never defined one — so the
+      # backend had no database at all. Built from the same POSTGRES_PASSWORD the
+      # database is created with below, so the two cannot disagree; required
+      # (&, not :-) because a missing password is not something to paper over.
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/infrashelf"
     expose:
       - "3001"
     restart: unless-stopped
@@ -41,8 +59,11 @@ services:
         condition: service_healthy
     networks:
       - app
+    # node:22-alpine has no curl — busybox wget is what's actually available.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3001/api/health"]
+      # 127.0.0.1, not localhost: this image's `localhost` resolves to ::1, but
+      # the server only binds the IPv4 0.0.0.0.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/api/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -75,7 +96,9 @@ services:
     environment:
       POSTGRES_DB: infrashelf
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # Substituted, not hardcoded: a literal here overrode the .env value the
+      # backend was told to use, so the two ends could never authenticate.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped

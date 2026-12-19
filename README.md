@@ -438,10 +438,10 @@ Two different single-host setups exist under `infra/`, and they are not intercha
 
 ```bash
 cd infra
-docker compose up -d
+docker compose --env-file docker-host/.env up -d
 ```
 
-Configuration comes from `infra/docker-host/.env` (`env_file:` on every service, not `apps/*/env`) — copy `infra/docker-host/.env.example` and fill it in before starting. Nginx (`infra/nginx/default.conf`) terminates plain HTTP only; there is no TLS setup in this path.
+Configuration comes from `infra/docker-host/.env` (`env_file:` on every service, not `apps/*/env`) — copy `infra/docker-host/.env.example` and fill it in before starting. `--env-file` is there as well as `env_file:` because `POSTGRES_PASSWORD` is interpolated into the backend's `DATABASE_URL` and the database's own password, and compose takes interpolation values from `--env-file`, not from a service's `env_file`. Nginx (`infra/nginx/default.conf`) terminates plain HTTP only; there is no TLS setup in this path.
 
 **B. Pull published images, with auto-update** (`infra/docker-host/`) — the path the release images (below) are meant for: pulls from Docker Hub, adds a `watchtower` container that polls for and applies new image tags, and expects TLS certificates:
 
