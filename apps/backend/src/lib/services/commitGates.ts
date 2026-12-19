@@ -144,6 +144,7 @@ export const recheckOrderGates = async (
       isTrial: orders.isTrial,
       costCenterId: orders.costCenterId,
       parameters: orders.parameters,
+      createdAt: orders.createdAt,
       userId: orders.userId,
       projectCostCenterId: projects.costCenterId,
       requesterEmail: users.email,
@@ -174,7 +175,26 @@ export const recheckOrderGates = async (
    * me", and the queue row shows the approver the state either way.
    */
   const costCenterId = row.costCenterId ?? row.projectCostCenterId ?? null
-  const budget = costCenterId === null ? null : await loadBudgetState(costCenterId)
+  /*
+   * The window is the month the ORDER belongs to, not the month it is being
+   * approved in (#620).
+   *
+   * A pending order created on the 31st and approved on the 1st still spends
+   * last month's budget, but asking `loadBudgetState(now)` counted only orders
+   * created this calendar month — so this order was absent from `committed`
+   * and a `block` ceiling that it alone exceeded let it through. Starting the
+   * window at the order's own `createdAt` puts the order and its month's spend
+   * inside the total, and `windowEnd` stops the following months leaking in.
+   * A budget only filters a lower bound, so without that end a July order
+   * approved in September would be judged against July plus August.
+   */
+  const windowEnd = new Date(
+    Date.UTC(row.createdAt.getUTCFullYear(), row.createdAt.getUTCMonth() + 1, 1),
+  )
+  const budget =
+    costCenterId === null
+      ? null
+      : await loadBudgetState(costCenterId, row.createdAt, undefined, windowEnd)
   /*
    * The escapes accepted so far (#521). Collected, not written: see
    * `CommitVerdict.waivers` — the policy gate below can still refuse this order.
