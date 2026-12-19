@@ -24,16 +24,30 @@ import path from 'node:path'
  * docker-compose mounts directly, which is what makes this assertion worth
  * anything: the file it checks is the file that runs.
  *
- * Both configs are checked, because they are deployed independently and were
+ * Every config is checked, because they are deployed independently and were
  * wrong in DIFFERENT ways — the Helm ingress sent all of /api to the backend
  * including NextAuth, while nginx.conf.template had already special-cased
- * /api/auth/ and only missed the two routes added after it was written.
+ * /api/auth/ and only missed the two routes added after it was written. The
+ * second nginx config (Path A, `infra/docker-compose.yml`) had none of the four
+ * frontend blocks at all (#639): every sign-in and every dashboard call through
+ * it 404'd against the backend while this suite stayed green, because only the
+ * docker-host template was read.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const API_DIR = path.join(REPO_ROOT, 'apps/frontend/src/app/api')
 const INGRESS = path.join(REPO_ROOT, 'infra/helm/infrashelf/templates/ingress.yaml')
 const NGINX = path.join(REPO_ROOT, 'infra/docker-host/nginx.conf.template')
+
+/**
+ * The nginx configs this repository deploys: Path B (published images, TLS,
+ * mounted template) and Path A (build from source, plain HTTP). Both are
+ * deployed files, so both are gated here; neither is a hand-kept copy.
+ */
+const NGINX_CONFIGS = [
+  { name: 'nginx.conf.template', file: NGINX },
+  { name: 'nginx/default.conf', file: path.join(REPO_ROOT, 'infra/nginx/default.conf') },
+]
 
 /**
  * Every /api path the frontend actually serves, as the proxy sees it.
@@ -97,24 +111,29 @@ function ingressExactBackendPaths(): string[] {
   return found
 }
 
-/** Paths nginx.conf.template proxies to the backend by an exact match. */
-function nginxExactBackendPaths(): string[] {
-  const src = readFileSync(NGINX, 'utf8')
+/**
+ * Paths a given nginx config proxies to the backend by an exact match.
+ *
+ * The body is matched to the first closing brace of its own line rather than a
+ * fixed column, because the two configs indent differently (4 spaces in
+ * `nginx/default.conf`, 8 in the template).
+ */
+function nginxExactBackendPaths(config: string): string[] {
+  const src = readFileSync(config, 'utf8')
   const found: string[] = []
-  for (const m of src.matchAll(/location\s+=\s+(\/\S*)\s*\{([\s\S]*?)\n {8}\}/g)) {
+  for (const m of src.matchAll(/location\s+=\s+(\/\S*)\s*\{([\s\S]*?)\n[ \t]*\}/g)) {
     if (m[2].includes('$backend_upstream')) found.push(m[1])
   }
   return found
 }
 
-/** Paths nginx.conf.template proxies to the frontend upstream. */
-function nginxFrontendPaths(): string[] {
-  const src = readFileSync(NGINX, 'utf8')
+/** Paths a given nginx config proxies to the frontend upstream. */
+function nginxFrontendPaths(config: string): string[] {
+  const src = readFileSync(config, 'utf8')
   const paths: string[] = []
   // `location [=] /some/path {` … `}` — keep the ones whose body goes to the
-  // frontend. Non-greedy to the first closing brace at column 8, which is how
-  // every block in this file is indented.
-  for (const m of src.matchAll(/location\s+(=\s+)?(\/[^\s{]*)\s*\{([\s\S]*?)\n {8}\}/g)) {
+  // frontend. Non-greedy to the block's own closing brace (no block nests).
+  for (const m of src.matchAll(/location\s+(=\s+)?(\/[^\s{]*)\s*\{([\s\S]*?)\n[ \t]*\}/g)) {
     if (m[3].includes('$frontend_upstream')) paths.push(m[2].replace(/\/$/, '') || '/')
   }
   return paths
@@ -135,21 +154,24 @@ describe('the proxy configs know which /api routes are the frontend’s', () => 
     expect(ingressFrontendPaths()).toContain(p)
   })
 
-  it.each(frontendApiPaths())('nginx.conf.template proxies %s to the frontend', (p) => {
+  it.each(NGINX_CONFIGS)('$name proxies every frontend /api path to the frontend', ({ name, file }) => {
     // An exact-match block for the path itself, or a prefix block that covers
     // it — `/api/auth` is served as `location /api/auth/`.
-    const covered = nginxFrontendPaths().some((f) => f === p || p.startsWith(`${f}/`))
-    expect(covered).toBe(true)
+    const routed = nginxFrontendPaths(file)
+    for (const p of served) {
+      const covered = routed.some((f) => f === p || p.startsWith(`${f}/`))
+      expect(covered, `${name} sends ${p} to the backend`).toBe(true)
+    }
   })
 
-  it.each([
-    ['the Helm ingress', ingressExactBackendPaths],
-    ['nginx.conf.template', nginxExactBackendPaths],
-  ])('%s no longer sends /api/auth/callback to the backend (#139)', (_name, exactBackendPaths) => {
+  it('no proxy config still sends /api/auth/callback to the backend (#139)', () => {
     // The backend does not serve that path any more. A rule still pointing at it
     // is a 404 waiting for whoever reinstates the Entra app registration, and it
     // reads as evidence that SSO works — which is what #139 was about.
-    expect(exactBackendPaths()).not.toContain(REMOVED_BACKEND_PATH)
+    expect(ingressExactBackendPaths()).not.toContain(REMOVED_BACKEND_PATH)
+    for (const { name, file } of NGINX_CONFIGS) {
+      expect(nginxExactBackendPaths(file), name).not.toContain(REMOVED_BACKEND_PATH)
+    }
   })
 
   it('the frontend’s proxy exempts exactly these paths from auth', () => {
