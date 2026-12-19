@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, lt } from 'drizzle-orm'
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -449,6 +449,18 @@ export const startPasswordlessAuthentication = async (
     userVerification: 'required',
     timeout: WEBAUTHN_CHALLENGE_TTL_MS,
   })
+
+  /*
+   * Opportunistic sweep before the insert (#632). A challenge is deleted only
+   * when it is presented, so every abandoned sign-in used to leave a row behind
+   * forever. Starting a ceremony is the one moment this table is touched on
+   * behalf of a caller who has not proved anything, so it is also the cheapest
+   * place to drop what has expired — and only what has expired, because a live
+   * challenge for someone else's ceremony must survive.
+   */
+  await db
+    .delete(webauthnLoginChallenges)
+    .where(lt(webauthnLoginChallenges.expiresAt, new Date()))
 
   await db.insert(webauthnLoginChallenges).values({
     challenge: options.challenge,

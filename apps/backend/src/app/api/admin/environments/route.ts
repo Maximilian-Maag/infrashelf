@@ -3,12 +3,16 @@ import { z } from 'zod'
 import { requireRole, isAuth } from '@/lib/auth/middleware'
 import { toResponse } from '@/lib/http'
 import { listEnvironments, createEnvironment } from '@/lib/services/admin/environments'
+import { integrationBaseUrl } from '@/lib/integrations/baseUrl'
 
 const CreateEnvironmentSchema = z.object({
   name: z.string().min(1),
   description: z.string().default(''),
   ciSourceId: z.number().int().positive(),
-  webhookUrl: z.string().url(),
+  // #630: `.url()` accepts embedded credentials (stored in plaintext here and
+  // returned by every read path), query strings and fragments that end up in the
+  // trigger target, and non-HTTP schemes. The shared validator refuses all three.
+  webhookUrl: integrationBaseUrl(),
   webhookToken: z.string().min(1),
 })
 

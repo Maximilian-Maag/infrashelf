@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import bcrypt from 'bcryptjs'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
 import type * as jwt from '@/lib/auth/jwt'
@@ -174,6 +175,25 @@ describe('POST /api/auth/login', () => {
   it('returns 401 for non-existent user', async () => {
     const res = await POST(makeRequest({ email: 'nobody@test.dev', password: 'any-pass' }))
     expect(res.status).toBe(401)
+  })
+
+  /*
+   * #631. Asserted on the calls, not on a stopwatch: timing assertions are
+   * flaky, and what actually closes the oracle is that the unknown-address path
+   * runs a real derivation instead of returning early.
+   */
+  it('runs a bcrypt compare for an unknown address, as it does for a known one', async () => {
+    const compare = vi.spyOn(bcrypt, 'compare')
+    await createUser({ email: 'known-user@test.dev', password: 'correct-pass' })
+
+    await POST(makeRequest({ email: 'ghost@test.dev', password: 'any-pass' }))
+    expect(compare).toHaveBeenCalledTimes(1)
+    // A real digest, not a placeholder — otherwise the compare returns instantly
+    // and the timing difference survives.
+    expect(compare.mock.calls[0]?.[1]).toMatch(/^\$2[aby]\$12\$/)
+
+    await POST(makeRequest({ email: 'known-user@test.dev', password: 'wrong-pass' }))
+    expect(compare).toHaveBeenCalledTimes(2)
   })
 
   it('answers 403, not 401, for a deactivated account with the right password', async () => {
