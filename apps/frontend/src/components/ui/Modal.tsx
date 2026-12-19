@@ -40,7 +40,10 @@ export function Modal({ open, onClose, title, ariaLabel, children, size = 'md', 
   // The close button's accessible name has to match the document language, and
   // Modal is already a client component — reading the language here keeps all 11
   // call sites from having to thread it through.
-  const detected = useLang(lang ?? 'en')
+  // Not `lang ?? 'en'`: that handed `'en'` to a hook that prefers its argument
+  // over the provider's server language, so every caller that omitted `lang`
+  // got an English close button on a German page (#637).
+  const detected = useLang(lang)
   const closeLabel = t('close', lang ?? detected)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()

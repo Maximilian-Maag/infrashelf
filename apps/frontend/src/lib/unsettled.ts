@@ -15,7 +15,9 @@
  * caller of this is a server component; the component that consumes the answer
  * is the only client in the pair.
  */
-const UNSETTLED = new Set(['pending', 'provisioning', 'decommissioning'])
+// `scheduled` belongs here too: the deployment-window sweep flips it to
+// `provisioning` on its own, so its page has to keep polling (#635).
+const UNSETTLED = new Set(['pending', 'scheduled', 'provisioning', 'decommissioning'])
 
 export const hasUnsettled = (statuses: readonly (string | null | undefined)[]): boolean =>
   statuses.some((s) => s !== null && s !== undefined && UNSETTLED.has(s))

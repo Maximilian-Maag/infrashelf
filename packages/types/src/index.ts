@@ -996,7 +996,8 @@ export interface CreateProjectRequest {
 export interface UpdateProjectRequest {
   name?: string
   description?: string
-  costCenterId?: number
+  /** `null` unassigns the cost centre; `undefined` leaves it as it is. */
+  costCenterId?: number | null
 }
 
 // Orders

@@ -128,7 +128,10 @@ export function EnvironmentsManager({ ciSources, initial, initialError = null }:
     try {
       const body: UpdateEnvironmentRequest = {
         name: form.name.trim(),
-        description: form.description.trim() || undefined,
+        // An empty string is the value that clears the column; `undefined`
+        // would leave the old description in place (#634). The create path
+        // above is not affected, since it defaults a missing one to '' anyway.
+        description: form.description.trim(),
         ciSourceId: Number(form.ciSourceId),
         ...(form.webhookUrl ? { webhookUrl: form.webhookUrl.trim() } : {}),
         ...(form.webhookToken ? { webhookToken: form.webhookToken.trim() } : {}),

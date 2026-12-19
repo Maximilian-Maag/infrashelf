@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { Modal } from './Modal'
+import { LangProvider } from '@/components/layout/LangProvider'
 
 // jsdom does not implement the native <dialog> methods; stub them so the
 // open/close effects don't throw.
@@ -46,5 +47,32 @@ describe('Modal', () => {
       </Modal>,
     )
     expect(screen.getByLabelText('Close')).toBeInTheDocument()
+  })
+
+  /*
+   * #637. `useLang(lang ?? 'en')` gave the hook an explicit `'en'`, which wins
+   * over the provider's server language — so an omitted `lang` forced English
+   * on a page the server rendered in German.
+   */
+  it("uses the language the provider resolved when lang is omitted", () => {
+    render(
+      <LangProvider lang="de">
+        <Modal open onClose={() => {}} title="X">
+          <p>Body</p>
+        </Modal>
+      </LangProvider>,
+    )
+    expect(screen.getByLabelText('Schließen')).toBeInTheDocument()
+  })
+
+  it('still lets an explicit lang override the provider', () => {
+    render(
+      <LangProvider lang="de">
+        <Modal open onClose={() => {}} title="X" lang="fr">
+          <p>Body</p>
+        </Modal>
+      </LangProvider>,
+    )
+    expect(screen.getByLabelText('Fermer')).toBeInTheDocument()
   })
 })

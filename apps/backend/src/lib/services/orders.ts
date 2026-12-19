@@ -525,7 +525,11 @@ const validateAndApplyParameters = (
       // `required` first made those orders impossible to place at all: the
       // server held the value, refused to use it, and asked the user for
       // something they are deliberately never shown.
-      if (def.defaultValue !== '') {
+      // A dropdown stores its OPTION LIST in `defaultValue`, not a chosen
+      // value, so filling it in here submitted the whole list
+      // (`t3.small,t3.medium`) to OpenTofu. A required dropdown with no choice
+      // therefore falls through to the missing-parameter refusal below (#633).
+      if (def.defaultValue !== '' && def.type !== 'dropdown') {
         result[def.name] = def.defaultValue
         continue
       }

@@ -79,9 +79,7 @@ describe('OrdersPage', () => {
     expect(query().get('lang')).toBe('en')
   })
 
-  it('passes the offset through as the browser sent it', async () => {
-    // The backend clamps it; a page that second-guessed it here would only
-    // disagree with the count it renders.
+  it('passes a whole-number offset through', async () => {
     render(await OrdersPage({ searchParams: params({ offset: '40' }) }))
     expect(query().get('offset')).toBe('40')
   })
@@ -91,13 +89,20 @@ describe('OrdersPage', () => {
     expect(query().get('offset')).toBeNull()
   })
 
-  it('encodes an offset that is not a number rather than pasting it in', async () => {
-    render(await OrdersPage({ searchParams: params({ offset: 'a b&lang=de' }) }))
-    // One parameter, not two: the backend answers the nonsense, and the page's
-    // own `lang` cannot be overwritten from the address bar.
-    expect(query().get('lang')).toBe('en')
-    expect(query().get('offset')).toBe('a b&lang=de')
-  })
+  /*
+   * #636. The backend answers 400 to a non-integer or negative offset and that
+   * throw reached the error boundary, so a hand-edited link showed "Something
+   * went wrong" instead of page one. Junk falls back to the first page here.
+   */
+  it.each(['abc', '-1', '1.5', '1e3', ' 7 ', 'a b&lang=de', '9007199254740993'])(
+    'falls back to the first page for offset %j',
+    async (offset) => {
+      render(await OrdersPage({ searchParams: params({ offset }) }))
+      expect(query().get('offset')).toBeNull()
+      // The page's own `lang` cannot be overwritten from the address bar either.
+      expect(query().get('lang')).toBe('en')
+    },
+  )
 
   it('renders the orders it was given', async () => {
     render(await OrdersPage({ searchParams: params() }))

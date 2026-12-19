@@ -68,7 +68,11 @@ export function ParameterFields({ parameters, values, onChange }: ParameterField
   const lang = useLang()
   if (parameters.length === 0) return null
 
-  const getValue = (p: Parameter): string => values?.[p.name] ?? p.defaultValue ?? ''
+  // A dropdown's `defaultValue` is its comma-separated OPTION LIST, not a
+  // selection, so treating it as one rendered `value="t3.small,t3.medium"` —
+  // matching no option — and submitted that string verbatim (#633).
+  const getValue = (p: Parameter): string =>
+    values?.[p.name] ?? (p.type === 'dropdown' ? '' : p.defaultValue ?? '')
   // Prefer the human-friendly label (manually set or generated from Terraform),
   // falling back to the raw variable name when no label is configured.
   const displayLabel = (p: Parameter): string => p.label?.trim() || p.name
