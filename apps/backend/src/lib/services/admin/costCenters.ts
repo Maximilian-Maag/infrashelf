@@ -6,6 +6,7 @@ import { count, eq } from 'drizzle-orm'
 import { ok, err, type Result } from '@/lib/services/result'
 import { logAudit, logAuditWith, changedFields } from '@/lib/audit'
 import { isEmptyUpdate, EMPTY_UPDATE_MESSAGE } from '@/lib/services/updates'
+import { pgErrorCode, pgConstraintName, UNIQUE_VIOLATION } from '@/lib/db/pgError'
 
 /**
  * The four fields a cost centre IS (#539), selected rather than returned as a row.
@@ -41,6 +42,17 @@ export interface UpdateCostCenterInput {
   active?: boolean
 }
 
+/**
+ * Whether this refusal is the unique index on `code` (#626).
+ *
+ * `code` is how an operator names a budget, so a second one is a modelling
+ * mistake they can fix — not a server fault. Checked by constraint rather than
+ * by message text: the driver's wording is not a contract, and the name says
+ * exactly which uniqueness was broken in a table that may grow others.
+ */
+const isDuplicateCode = (e: unknown): boolean =>
+  pgErrorCode(e) === UNIQUE_VIOLATION && pgConstraintName(e) === 'cost_centers_code_unique'
+
 export const listCostCenters = async (): Promise<Result<CostCenter[]>> => {
   const rows = await db
     .select(costCenterColumns)
@@ -54,14 +66,19 @@ export const createCostCenter = async (
   input: CreateCostCenterInput,
   actorId?: number,
 ): Promise<Result<CostCenter>> => {
-  const [cc] = await db
-    .insert(costCenters)
-    .values({ code: input.code, name: input.name, active: input.active ?? true })
-    .returning(costCenterColumns)
+  try {
+    const [cc] = await db
+      .insert(costCenters)
+      .values({ code: input.code, name: input.name, active: input.active ?? true })
+      .returning(costCenterColumns)
 
-  await logAudit(actorId ?? null, 'cost_center.created', cc.id, `Created cost center ${cc.code}`)
+    await logAudit(actorId ?? null, 'cost_center.created', cc.id, `Created cost center ${cc.code}`)
 
-  return ok(cc)
+    return ok(cc)
+  } catch (e) {
+    if (isDuplicateCode(e)) return err(409, 'A cost center with that code already exists')
+    throw e
+  }
 }
 
 export const getCostCenterById = async (id: number): Promise<Result<CostCenter>> => {
@@ -82,17 +99,22 @@ export const updateCostCenter = async (
 ): Promise<Result<CostCenter>> => {
   if (isEmptyUpdate(input)) return err(400, EMPTY_UPDATE_MESSAGE)
 
-  const [updated] = await db
-    .update(costCenters)
-    .set(input)
-    .where(eq(costCenters.id, id))
-    .returning(costCenterColumns)
+  try {
+    const [updated] = await db
+      .update(costCenters)
+      .set(input)
+      .where(eq(costCenters.id, id))
+      .returning(costCenterColumns)
 
-  if (!updated) return err(404, 'Not found')
+    if (!updated) return err(404, 'Not found')
 
-  await logAudit(actorId ?? null, 'cost_center.updated', id, changedFields(input))
+    await logAudit(actorId ?? null, 'cost_center.updated', id, changedFields(input))
 
-  return ok(updated)
+    return ok(updated)
+  } catch (e) {
+    if (isDuplicateCode(e)) return err(409, 'A cost center with that code already exists')
+    throw e
+  }
 }
 
 export const deleteCostCenter = async (id: number, actorId?: number): Promise<Result<void>> => {

@@ -5189,6 +5189,7 @@ registry.registerPath({
     400: { description: 'Bad request' },
     401: { description: 'Unauthorized' },
     403: { description: 'Forbidden' },
+    409: { description: 'A cost center with that code already exists' },
   },
 })
 
@@ -5241,6 +5242,7 @@ registry.registerPath({
     401: { description: 'Unauthorized' },
     403: { description: 'Forbidden' },
     404: { description: 'Not found' },
+    409: { description: 'A cost center with that code already exists' },
   },
 })
 
@@ -5261,6 +5263,7 @@ registry.registerPath({
     401: { description: 'Unauthorized' },
     403: { description: 'Forbidden' },
     404: { description: 'Not found' },
+    409: { description: 'A project or order still references it' },
   },
 })
 

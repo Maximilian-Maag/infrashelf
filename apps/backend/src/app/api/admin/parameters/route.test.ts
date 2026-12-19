@@ -3,8 +3,8 @@ import { NextRequest } from 'next/server'
 import { GET, POST } from './route'
 import { createUser, makeAuthHeader } from '@/test/helpers'
 
-const makeReq = (method = 'GET', body?: unknown, auth?: string) =>
-  new NextRequest('http://localhost/api/admin/parameters', {
+const makeReq = (method = 'GET', body?: unknown, auth?: string, query = '') =>
+  new NextRequest(`http://localhost/api/admin/parameters${query}`, {
     method,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     headers: {
@@ -35,6 +35,50 @@ describe('GET /api/admin/parameters', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(Array.isArray(body)).toBe(true)
+  })
+
+  // `parseInt('abc')` was NaN, bound as a bigint it raised 22P02 and the route
+  // answered 500 (#628).
+  it('returns 400 for scopeId=abc', async () => {
+    const admin = await createUser({ role: 'admin' })
+    const auth = await makeAuthHeader(admin)
+    const res = await GET(makeReq('GET', undefined, auth, '?scopeId=abc'))
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toBe('Invalid scopeId')
+  })
+
+  // `parseInt('7abc')` read 7 and filtered on a record the caller never named.
+  it('returns 400 for scopeId=7abc', async () => {
+    const admin = await createUser({ role: 'admin' })
+    const auth = await makeAuthHeader(admin)
+    const res = await GET(makeReq('GET', undefined, auth, '?scopeId=7abc'))
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toBe('Invalid scopeId')
+  })
+
+  it('returns 400 for a negative scopeId', async () => {
+    const admin = await createUser({ role: 'admin' })
+    const auth = await makeAuthHeader(admin)
+    const res = await GET(makeReq('GET', undefined, auth, '?scopeId=-3'))
+    expect(res.status).toBe(400)
+  })
+
+  it('returns 400 for a scope outside global|category|product', async () => {
+    const admin = await createUser({ role: 'admin' })
+    const auth = await makeAuthHeader(admin)
+    const res = await GET(makeReq('GET', undefined, auth, '?scope=tenant'))
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toBe('Invalid scope')
+  })
+
+  it('accepts a valid scope and scopeId', async () => {
+    const admin = await createUser({ role: 'admin' })
+    const auth = await makeAuthHeader(admin)
+    const res = await GET(makeReq('GET', undefined, auth, '?scope=global&scopeId=1'))
+    expect(res.status).toBe(200)
   })
 })
 

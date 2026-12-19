@@ -111,10 +111,36 @@ export const getProjectById = async (
   })
 }
 
+/**
+ * A cost centre a project may bill to (#629): it has to exist and be active, the
+ * same rule the order path enforces (`validateActiveCostCenter` in `orders.ts`).
+ *
+ * Without it a project manager could point their project at another department's
+ * budget and misattribute every later order, and an id that does not exist
+ * reached the foreign key and escaped as an unhandled 500.
+ */
+const validateActiveCostCenter = async (costCenterId: number): Promise<Result<number>> => {
+  const [cc] = await db
+    .select({ id: costCenters.id, active: costCenters.active })
+    .from(costCenters)
+    .where(eq(costCenters.id, costCenterId))
+    .limit(1)
+
+  if (!cc) return err(400, 'Cost center not found')
+  if (!cc.active) return err(400, 'Cost center is not active')
+
+  return ok(cc.id)
+}
+
 export const createProject = async (
   session: SessionUser,
   input: { name: string; description?: string; costCenterId?: number },
 ): Promise<Result<Project>> => {
+  if (input.costCenterId !== undefined && input.costCenterId !== null) {
+    const costCenter = await validateActiveCostCenter(input.costCenterId)
+    if (!costCenter.ok) return costCenter
+  }
+
   const [project] = await db
     .insert(projects)
     .values({
@@ -148,6 +174,13 @@ export const updateProject = async (
 
   if (session.role === 'project_manager' && existing[0].ownerId !== session.id) {
     return err(403, 'Forbidden')
+  }
+
+  // After the ownership check, so a PM cannot probe which cost centres exist
+  // through a project that is not theirs (#629).
+  if (input.costCenterId !== undefined && input.costCenterId !== null) {
+    const costCenter = await validateActiveCostCenter(input.costCenterId)
+    if (!costCenter.ok) return costCenter
   }
 
   const update: Partial<UpdateProjectInput> = {}
