@@ -18,12 +18,28 @@ interface Props {
   searchParams: Promise<{ offset?: string }>
 }
 
+/**
+ * The list window the reader asked for, or the first one.
+ *
+ * The backend answers 400 to a non-integer or negative offset, and that throw
+ * lands on the (dashboard) error boundary — so a hand-edited or truncated
+ * `?offset=abc` replaced the orders list with "Something went wrong" (#636).
+ * Decimal digits only, as the audit log's parser is: `Number()` would read
+ * `1e3`, `0x10` and `' 7 '` as numbers.
+ */
+const parseOffset = (raw: string | undefined): number => {
+  if (!raw || !/^\d+$/.test(raw)) return 0
+  const value = Number(raw)
+  return Number.isSafeInteger(value) ? value : 0
+}
+
 export default async function OrdersPage({ searchParams }: Props) {
   const session = await auth()
   if (!session) redirect('/login')
 
   const lang = await getLang()
   const { offset } = await searchParams
+  const start = parseOffset(offset)
 
   // Let a genuine fetch failure throw to the (dashboard) error boundary so an
   // outage is not mistaken for an empty list. A successful empty response
@@ -31,10 +47,10 @@ export default async function OrdersPage({ searchParams }: Props) {
   //
   // One page, not the whole history: this endpoint used to return every order
   // the viewer could see, each carrying two jsonb columns (#158). The offset is
-  // passed through as the browser sent it — the backend clamps it, and a page
-  // that second-guessed it here would only disagree with the count it renders.
+  // validated first, because whatever the address bar holds otherwise reaches
+  // the backend as-is and its 400 becomes the error boundary (#636).
   const page = (await get<OrderPage>(
-    `/api/orders?lang=${lang}${offset ? `&offset=${encodeURIComponent(offset)}` : ''}`,
+    `/api/orders?lang=${lang}${start > 0 ? `&offset=${start}` : ''}`,
   )) ?? { items: [], total: 0, limit: 0, offset: 0 }
   const orders = page.items
 

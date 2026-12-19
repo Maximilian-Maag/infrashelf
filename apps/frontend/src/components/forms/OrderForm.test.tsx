@@ -569,6 +569,45 @@ describe('OrderForm resolves parameters for the selected project (#406)', () => 
 })
 
 /*
+ * #633. A dropdown's `defaultValue` is its comma-separated option list, not a
+ * selection. Merging it in as a default submitted `t3.small, t3.medium` as the
+ * parameter's value, which reached OpenTofu verbatim.
+ */
+describe('OrderForm and a dropdown parameter (#633)', () => {
+  const projects = [{ id: 5, name: 'Proj', costCenterId: null }] as never
+
+  it('does not submit an untouched dropdown option list as its value', async () => {
+    const user = userEvent.setup()
+    mockedGet.mockImplementation((async (path: string) =>
+      path.startsWith('/api/catalog/')
+        ? {
+            ...product,
+            parameters: [
+              param({
+                id: 3,
+                name: 'INSTANCE_TYPE',
+                environmentId: null,
+                type: 'dropdown',
+                defaultValue: 't3.small, t3.medium',
+              }),
+            ],
+          }
+        : []) as never)
+
+    render(<OrderForm product={product} projects={projects} costCenters={[]} />)
+    await user.selectOptions(screen.getByLabelText(/environment/i), '1')
+    await user.selectOptions(await screen.findByLabelText(/project/i), '5')
+
+    expect(await screen.findByLabelText('INSTANCE_TYPE')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: /place order/i }))
+
+    await waitFor(() => expect(mockedPost).toHaveBeenCalled())
+    const body = mockedPost.mock.calls[0][1] as { parameters: Record<string, string> }
+    expect(body.parameters.INSTANCE_TYPE).toBe('')
+  })
+})
+
+/*
  * #509. The override was reachable only from a test: the backend honoured
  * `overrideBudget` and `overridePolicy` and no client could send either, so a root
  * operator facing an exhausted cost centre during an incident — the exact failure

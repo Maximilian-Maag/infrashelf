@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { CartItem, Project, CostCenter, Parameter, CheckoutResponse } from '@infrashelf/types'
 
@@ -10,14 +10,29 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push, refresh }),
 }))
 
-vi.mock('@/lib/api', () => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }))
+vi.mock('@/lib/api', () => ({ get: vi.fn(), post: vi.fn(), del: vi.fn(), put: vi.fn() }))
 
 import { CartView } from './CartView'
-import { get, post, del } from '@/lib/api'
+import { get, post, del, put } from '@/lib/api'
 
 const mockedGet = vi.mocked(get)
 const mockedPost = vi.mocked(post)
 const mockedDel = vi.mocked(del)
+const mockedPut = vi.mocked(put)
+
+/** A promise whose settlement the test decides. */
+const deferred = <T,>() => {
+  const box: { resolve?: (value: T) => void; reject?: (reason: unknown) => void } = {}
+  const promise = new Promise<T>((resolve, reject) => {
+    box.resolve = resolve
+    box.reject = reject
+  })
+  return {
+    promise,
+    resolve: (value: T) => box.resolve?.(value),
+    reject: (reason: unknown) => box.reject?.(reason),
+  }
+}
 
 const item = (over?: Partial<CartItem>): CartItem => ({
   id: 1,
@@ -76,6 +91,7 @@ beforeEach(() => {
   mockedGet.mockReset().mockResolvedValue({ parameters: [] } as never)
   mockedPost.mockReset().mockResolvedValue({ orderIds: [1], failed: [] } as never)
   mockedDel.mockReset().mockResolvedValue(undefined as never)
+  mockedPut.mockReset().mockResolvedValue(undefined as never)
 })
 
 describe('CartView', () => {
@@ -215,6 +231,79 @@ describe('CartView', () => {
     await waitFor(() => expect(mockedPost).toHaveBeenCalled())
     const body = mockedPost.mock.calls[0][1] as { items: { parameters: Record<string, string> }[] }
     expect(body.items[0].parameters).toEqual({ HOST: 'eu-central-1' })
+  })
+
+  /*
+   * #633. A dropdown's `defaultValue` is its option list, so merging it in
+   * submitted `t3.small, t3.medium` as the parameter's value.
+   */
+  it('does not submit a dropdown option list as its value', async () => {
+    const user = userEvent.setup()
+    mockedGet.mockResolvedValue({
+      parameters: [param({ name: 'INSTANCE_TYPE', label: 'Instance type', type: 'dropdown', defaultValue: 't3.small, t3.medium' })],
+    } as never)
+    renderCart([item()], [projects[0]])
+
+    const input = await screen.findByLabelText(/instance type/i)
+    expect(input).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: /check out/i }))
+
+    await waitFor(() => expect(mockedPost).toHaveBeenCalled())
+    const body = mockedPost.mock.calls[0][1] as { items: { parameters: Record<string, string> }[] }
+    expect(body.items[0].parameters.INSTANCE_TYPE).toBe('')
+  })
+
+  /*
+   * #638. Quantity changes are absolute PUTs; fired together, the earlier one
+   * can land last and store the old number. They are queued per line instead.
+   */
+  it('waits for the previous quantity write before sending the next', async () => {
+    const first = deferred<void>()
+    const second = deferred<void>()
+    mockedPut
+      .mockImplementationOnce(() => first.promise as never)
+      .mockImplementationOnce(() => second.promise as never)
+    renderCart([item()], [projects[0]])
+
+    const quantity = within(screen.getByTestId('cart-item-1')).getByLabelText(/quantity/i)
+    fireEvent.change(quantity, { target: { value: '2' } })
+    fireEvent.change(quantity, { target: { value: '12' } })
+
+    // The newest value is shown at once (optimistic), but only the first write
+    // has been sent — the second is queued behind it.
+    expect(quantity).toHaveValue(12)
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(1))
+    expect(mockedPut.mock.calls[0][1]).toEqual({ quantity: 2 })
+
+    first.resolve()
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(2))
+    expect(mockedPut.mock.calls[1][1]).toEqual({ quantity: 12 })
+
+    second.resolve()
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(2))
+  })
+
+  it('ignores a stale quantity failure instead of reloading over the newer value', async () => {
+    const first = deferred<void>()
+    const second = deferred<void>()
+    mockedPut
+      .mockImplementationOnce(() => first.promise as never)
+      .mockImplementationOnce(() => second.promise as never)
+    renderCart([item()], [projects[0]])
+
+    const quantity = within(screen.getByTestId('cart-item-1')).getByLabelText(/quantity/i)
+    fireEvent.change(quantity, { target: { value: '2' } })
+    fireEvent.change(quantity, { target: { value: '12' } })
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(1))
+
+    // The 2 was superseded by the 12 before its write failed, so that failure is
+    // not the shopper's answer and must not roll the row back.
+    first.reject(new Error('network'))
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(quantity).toHaveValue(12)
+
+    second.resolve()
   })
 
   it('goes to the orders list on a clean checkout', async () => {

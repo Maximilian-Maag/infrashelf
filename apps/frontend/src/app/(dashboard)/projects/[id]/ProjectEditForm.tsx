@@ -36,10 +36,13 @@ export function ProjectEditForm({ project, costCenters }: Props) {
     setSaving(true)
     setError(null)
     try {
+      // `undefined` means "leave as-is" to the backend, so sending it when the
+      // field was cleared silently discarded the clear (#634). An empty string
+      // and a null are values, and both are what the form actually means here.
       const body: UpdateProjectRequest = {
         name: name.trim(),
-        description: description.trim() || undefined,
-        costCenterId: costCenterId ? Number(costCenterId) : undefined,
+        description: description.trim(),
+        costCenterId: costCenterId ? Number(costCenterId) : null,
       }
       await put(`/api/projects/${project.id}`, body)
       toast(t('projectSaved', lang))
@@ -94,8 +97,13 @@ export function ProjectEditForm({ project, costCenters }: Props) {
               label={t('costCenter', lang)}
               value={costCenterId}
               onChange={(e) => setCostCenterId(e.target.value)}
-              placeholder={t('none', lang)}
-              options={costCenters.map((cc) => ({ value: cc.id, label: `${cc.code} — ${cc.name}` }))}
+              // A real option, not the Select's placeholder: that one is
+              // `disabled`, so a project that already had a cost centre could
+              // never be unassigned (#634).
+              options={[
+                { value: '', label: t('none', lang) },
+                ...costCenters.map((cc) => ({ value: cc.id, label: `${cc.code} — ${cc.name}` })),
+              ]}
             />
           )}
           <div className="flex justify-end">

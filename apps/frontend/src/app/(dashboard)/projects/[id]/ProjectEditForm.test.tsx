@@ -19,10 +19,10 @@ const mockedDel = vi.mocked(del)
 /**
  * Editing a project, which had no test.
  *
- * The interesting part is what the form sends rather than what it shows: an
- * untouched optional field has to arrive as `undefined` and not as an empty
- * string, or saving a project with no description would overwrite a real one
- * with "".
+ * The interesting part is what the form sends rather than what it shows. The
+ * backend merges only defined fields, so `undefined` means "leave as-is":
+ * clearing a description or a cost centre has to arrive as `''` or `null`, or
+ * the clear is silently discarded (#634).
  */
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -62,12 +62,11 @@ describe('what the form sends', () => {
     expect(mockedPut.mock.calls[0][1]).toMatchObject({ name: 'Billing' })
   })
 
-  it('sends an emptied description as undefined, not as an empty string', async () => {
+  it('sends an emptied description as an empty string, which clears it', async () => {
     /*
-     * `description.trim() || undefined`. An empty string is a VALUE — it would
-     * overwrite what is stored — where `undefined` leaves the field alone. The
-     * difference is invisible on screen and decides whether clearing the box
-     * erases the description or does nothing.
+     * An empty string is a VALUE — it clears what is stored — where `undefined`
+     * means "leave as-is" to the backend. Sending the latter showed "Project
+     * saved." and then the old text returned on reload (#634).
      */
     const user = userEvent.setup()
     renderForm()
@@ -75,7 +74,7 @@ describe('what the form sends', () => {
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
     await waitFor(() => expect(mockedPut).toHaveBeenCalled())
-    expect(mockedPut.mock.calls[0][1]).toHaveProperty('description', undefined)
+    expect(mockedPut.mock.calls[0][1]).toHaveProperty('description', '')
   })
 
   it('sends the cost centre as a number, not the string the select holds', async () => {
@@ -88,13 +87,25 @@ describe('what the form sends', () => {
     expect(mockedPut.mock.calls[0][1]).toMatchObject({ costCenterId: 10 })
   })
 
-  it('omits the cost centre entirely when none is chosen', async () => {
+  it('unassigns the cost centre with null when none is chosen', async () => {
+    // `undefined` is "leave as-is", so the previous cost centre could never be
+    // removed once one had been set (#634).
     const user = userEvent.setup()
     renderForm()
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
     await waitFor(() => expect(mockedPut).toHaveBeenCalled())
-    expect(mockedPut.mock.calls[0][1]).toHaveProperty('costCenterId', undefined)
+    expect(mockedPut.mock.calls[0][1]).toHaveProperty('costCenterId', null)
+  })
+
+  it('clears an existing cost centre when the placeholder is chosen', async () => {
+    const user = userEvent.setup()
+    renderForm(project({ costCenterId: 10 }))
+    await user.selectOptions(screen.getByLabelText(/cost cent/i), '')
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() => expect(mockedPut).toHaveBeenCalled())
+    expect(mockedPut.mock.calls[0][1]).toHaveProperty('costCenterId', null)
   })
 
   it('puts to that project and nothing else', async () => {
@@ -202,8 +213,8 @@ describe('gaps the mutation run pointed at', () => {
   })
 
   it('treats a description of only spaces as no description', async () => {
-    // `.trim() || undefined`. Spaces are not a description, and sending them
-    // would store whitespace over whatever was there.
+    // `.trim()`. Spaces are not a description, and storing them would leave
+    // whitespace where the cleared field should be.
     const user = userEvent.setup()
     renderForm()
     await user.clear(screen.getByLabelText(/description/i))
@@ -211,7 +222,7 @@ describe('gaps the mutation run pointed at', () => {
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
     await waitFor(() => expect(mockedPut).toHaveBeenCalled())
-    expect(mockedPut.mock.calls[0][1]).toHaveProperty('description', undefined)
+    expect(mockedPut.mock.calls[0][1]).toHaveProperty('description', '')
   })
 
   it('closes the confirmation on Cancel without deleting', async () => {

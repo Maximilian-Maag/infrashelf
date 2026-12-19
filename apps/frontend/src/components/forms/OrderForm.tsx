@@ -342,7 +342,11 @@ export function OrderForm({
 
       const parametersWithDefaults: Record<string, string> = {}
       for (const p of effectiveParameters) {
-        parametersWithDefaults[p.name] = paramValues[p.name] ?? p.defaultValue ?? ''
+        // For a dropdown, `defaultValue` holds the option list rather than a
+        // chosen value; sending it would submit `t3.small,t3.medium` as the
+        // parameter's value (#633).
+        parametersWithDefaults[p.name] =
+          paramValues[p.name] ?? (p.type === 'dropdown' ? '' : p.defaultValue ?? '')
       }
       const body: CreateOrderRequest = {
         productId: product.id,

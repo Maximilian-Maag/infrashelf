@@ -1073,6 +1073,34 @@ describe('createOrder — validation & ownership', () => {
     expect(result.message).toMatch(/Missing required parameter: REGION/)
   })
 
+  /*
+   * #633. A dropdown's `defaultValue` is its comma-separated OPTION LIST, not
+   * a selection. Applying it as the value sent `t3.small,t3.medium` to
+   * OpenTofu; a required dropdown with no choice must be refused instead.
+   */
+  it('refuses a required dropdown with no choice rather than filling in its option list', async () => {
+    const { admin, product, env, project } = await buildBase()
+    await db.insert(parameters).values({
+      scope: 'product',
+      scopeId: product.id,
+      name: 'INSTANCE_TYPE',
+      type: 'dropdown',
+      required: true,
+      defaultValue: 't3.small,t3.medium',
+    })
+
+    const result = await createOrder(makeSession(admin), {
+      projectId: project.id,
+      productId: product.id,
+      environmentId: env.id,
+      parameters: {},
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toMatch(/Missing required parameter: INSTANCE_TYPE/)
+  })
+
   it('treats the redaction sentinel as "unchanged", not as the value (#131)', async () => {
     const { admin, product, env, project } = await buildBase()
     await db.insert(parameters).values({

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import type {
@@ -77,6 +77,15 @@ export function CartView({
    * order.
    */
   const [held, setHeld] = useState<NonNullable<CheckoutResponse['approvalRequired']>>([])
+  /*
+   * Quantity writes are absolute PUTs, so two in flight can land in the wrong
+   * order and the older one wins on the server (#638). These keep one chain per
+   * cart line — each write starts only after the previous one settled — and a
+   * counter so a failure from an older keystroke cannot reload the row over the
+   * newer value the shopper just typed.
+   */
+  const quantityWrites = useRef<Record<number, Promise<unknown>>>({})
+  const quantitySeq = useRef<Record<number, number>>({})
 
   // One fetch per item, on first render of that item's card. Failures degrade to an
   // unlabelled card rather than blocking checkout — the server validates anyway.
@@ -105,9 +114,24 @@ export function CartView({
     // Optimistic: the control has to feel like a control. A rejected change is
     // put back by the reload below.
     setItems((prev) => prev.map((i) => (i.id === itemId ? { ...i, quantity: next } : i)))
+
+    // Queue behind this line's previous write rather than firing alongside it:
+    // an absolute PUT that overtakes an earlier one stores the stale quantity.
+    const previous = quantityWrites.current[itemId] ?? Promise.resolve()
+    const seq = (quantitySeq.current[itemId] ?? 0) + 1
+    quantitySeq.current[itemId] = seq
+    const write = previous.then(() => put(`/api/cart/${itemId}`, { quantity: next }))
+    // The stored chain must survive a rejection, or every later keystroke on
+    // that line would inherit the failure and never be sent.
+    quantityWrites.current[itemId] = write.catch(() => undefined)
+
     try {
-      await put(`/api/cart/${itemId}`, { quantity: next })
+      await write
     } catch (e) {
+      // A newer keystroke on this line owns the row now; its write is the one
+      // whose outcome the shopper should see, and reloading here would replace
+      // the newer optimistic value with an intermediate server state.
+      if (quantitySeq.current[itemId] !== seq) return
       setError(e instanceof Error ? e.message : 'Failed to change the quantity.')
       try {
         const fresh = await get<CartItem[]>(`/api/cart?lang=${lang}`)
@@ -476,7 +500,9 @@ const withDefaults = (
   const merged: Record<string, string> = {}
   for (const def of defs) {
     if (def.environmentId !== null && def.environmentId !== item.environmentId) continue
-    merged[def.name] = edited[def.name] ?? def.defaultValue ?? ''
+    // A dropdown's `defaultValue` is its option list, not a selection, so it
+    // must not be submitted as the value when the shopper has not chosen (#633).
+    merged[def.name] = edited[def.name] ?? (def.type === 'dropdown' ? '' : def.defaultValue ?? '')
   }
   return merged
 }

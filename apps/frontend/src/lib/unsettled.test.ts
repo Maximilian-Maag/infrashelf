@@ -7,6 +7,9 @@ describe('hasUnsettled', () => {
     expect(hasUnsettled(['active', 'decommissioned'])).toBe(false)
     expect(hasUnsettled(['completed', 'provisioning'])).toBe(true)
     expect(hasUnsettled(['pending'])).toBe(true)
+    // A scheduled order starts provisioning at its window without anybody
+    // reloading the page, so it is still on its way somewhere (#635).
+    expect(hasUnsettled(['scheduled'])).toBe(true)
     expect(hasUnsettled(['active', 'decommissioning'])).toBe(true)
   })
 

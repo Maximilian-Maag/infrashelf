@@ -33,6 +33,32 @@ describe('ParameterFields', () => {
     render(<ParameterFields parameters={[base]} onChange={() => {}} />)
     expect(screen.getByLabelText('HOSTNAME')).toBeInTheDocument()
   })
+
+  /*
+   * #633. A dropdown's `defaultValue` holds the option list, so using it as the
+   * selected value set `value` to the whole comma-separated string — which
+   * matched no option and submitted verbatim.
+   */
+  it('does not treat a dropdown option list as its selected value', () => {
+    render(
+      <ParameterFields
+        parameters={[
+          {
+            ...base,
+            id: 4,
+            name: 'INSTANCE_TYPE',
+            label: 'Instance type',
+            type: 'dropdown',
+            defaultValue: 't3.small, t3.medium',
+          },
+        ]}
+        values={{}}
+        onChange={() => {}}
+      />,
+    )
+    // `value` is the empty option, not the joined option list.
+    expect(screen.getByLabelText('Instance type')).toHaveValue('')
+  })
 })
 
 /**

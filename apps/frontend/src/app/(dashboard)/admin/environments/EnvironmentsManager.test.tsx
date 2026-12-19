@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { DeploymentEnvironment } from '@infrashelf/types'
 
 // jsdom does not implement the native <dialog> methods; stub them so Modal's
@@ -23,16 +24,37 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { EnvironmentsManager } from './EnvironmentsManager'
-import { get } from '@/lib/api'
+import { get, put } from '@/lib/api'
 
 const mockedGet = vi.mocked(get)
+const mockedPut = vi.mocked(put)
 
 const envs: DeploymentEnvironment[] = [
   { id: 1, name: 'Production', description: 'Live', ciSourceId: 1, webhookUrl: 'https://gitlab/api/v4/projects/8/trigger/pipeline' },
 ] as unknown as DeploymentEnvironment[]
 
 beforeEach(() => {
-  mockedGet.mockReset()
+  mockedGet.mockReset().mockResolvedValue(envs as never)
+  mockedPut.mockReset().mockResolvedValue(undefined as never)
+})
+
+describe('clearing an environment description (#634)', () => {
+  it('sends an empty string so the stored description is erased', async () => {
+    // `undefined` means "leave as-is" to the backend, so clearing the box used
+    // to save nothing and the old text came back on reload.
+    const user = userEvent.setup()
+    // The env's required CI source has to exist as an option, or the browser's
+    // own form validation blocks the submit before the handler runs.
+    render(<EnvironmentsManager ciSources={[{ id: 1, name: 'GitLab' }] as never} initial={envs} />)
+
+    await user.click(screen.getByRole('button', { name: /^edit$/i }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.clear(dialog.getByLabelText(/description/i))
+    await user.click(dialog.getByRole('button', { name: /^save$/i }))
+
+    await waitFor(() => expect(mockedPut).toHaveBeenCalled())
+    expect(mockedPut.mock.calls[0][1]).toMatchObject({ description: '' })
+  })
 })
 
 describe('EnvironmentsManager load failure', () => {
