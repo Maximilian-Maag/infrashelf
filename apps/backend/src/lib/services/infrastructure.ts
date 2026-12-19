@@ -457,7 +457,17 @@ export const retryProvisioning = async (
     ))
     .orderBy(infrastructureElements.sequence, infrastructureElements.id)
 
-  const elements = siblings.length ? siblings : [infra]
+  // No ACTIVE element left — including the one whose Retry was clicked (issue
+  // #618): falling back to `[infra]` re-applied against a decommissioned state
+  // or raced an in-flight destroy, and the write below resurrected the element
+  // to 'active'. There is nothing to re-apply, so refuse and hand the order back
+  // to 'failed' rather than leave this claim holding a run that never starts.
+  if (siblings.length === 0) {
+    await releaseRetryClaim(order.id)
+    return err(400, 'This deployment has no active element left to retry — every element of the order has been decommissioned')
+  }
+
+  const elements = siblings
 
   const outcome: { pipelineIds: string[]; failures: string[] } = { pipelineIds: [], failures: [] }
   const perElementPipelines = new Map<number, string[]>()

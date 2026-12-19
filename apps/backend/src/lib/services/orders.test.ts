@@ -11,7 +11,17 @@ vi.mock('@/lib/ci/webhooks', () => ({
   triggerPipelineStacksTracked: vi.fn().mockResolvedValue({ pipelineIds: [], failures: [] }),
 }))
 
+// The closing bracket is spyable so a test can make it throw AFTER pipeline ids
+// exist — the case the "nothing started" catch used to mistake for a total
+// failure (#619). Every other export stays the real implementation.
+vi.mock('@/lib/services/pipelineTracking', async (importOriginal) => {
+  const actual = await importOriginal<typeof PipelineTrackingModule>()
+  return { ...actual, finishOrderTriggerRun: vi.fn(actual.finishOrderTriggerRun) }
+})
+
 import { listOrders, getOrderById, createOrder, markOrderFailed, STUCK_ORDER_SILENCE_MS } from './orders'
+import { finishOrderTriggerRun } from '@/lib/services/pipelineTracking'
+import type * as PipelineTrackingModule from '@/lib/services/pipelineTracking'
 import { createIntegration } from '@/lib/services/admin/integrations'
 import { sendOrderCreated, sendApprovalRequest } from '@/lib/notification'
 import { triggerProductWebhooksTracked, triggerPipelineStacksTracked } from '@/lib/ci/webhooks'
@@ -19,7 +29,7 @@ import { db } from '@/lib/db/client'
 import { orders, infrastructureElements, parameters, productEnvironments, products, auditLog, costCenters, projects } from '@/lib/db/schema'
 import { STATE_KEY_NAMESPACE_VAR, stateKeyNamespaceFor } from '@/lib/ci/stateKey'
 import { LIST_MAX_LIMIT } from '@/lib/services/page'
-import { eq, desc } from 'drizzle-orm'
+import { eq, desc, sql } from 'drizzle-orm'
 import {
   createUser,
   createCategory,
@@ -519,6 +529,83 @@ describe('createOrder (admin path)', () => {
 
     // No approval request for admin path
     expect(mockedSendApprovalRequest).not.toHaveBeenCalled()
+  })
+
+  /*
+   * The close bracket throws AFTER the pipelines started (#619). Writing
+   * 'failed' there offered a Retry, and that Retry claims failed → provisioning
+   * and fires a second apply at the same Terraform state while the first one is
+   * still running. The order has to stay 'provisioning' and no Retry offered.
+   */
+  it('leaves the order provisioning when the close bracket throws after pipelines started', async () => {
+    const { admin, product, env, project } = await buildBase()
+    // Record the id exactly as the real trigger does before returning...
+    mockedTriggerWebhooks.mockImplementationOnce(async (_productId, _environmentId, _vars, onStarted) => {
+      await onStarted?.('pipe-started')
+      return { pipelineIds: ['pipe-started'], failures: [] }
+    })
+    // ...and then fail the bracket that closes the run.
+    vi.mocked(finishOrderTriggerRun).mockRejectedValueOnce(new Error('settle exploded'))
+
+    const result = await createOrder(makeSession(admin), {
+      projectId: project.id,
+      productId: product.id,
+      environmentId: env.id,
+      parameters: {},
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.status).toBe(502)
+    expect(result.message).toMatch(/already started/)
+
+    const [row] = await db.select().from(orders).where(eq(orders.productId, product.id))
+    expect(row.status, 'failed would offer a retry that deploys the same infrastructure twice').toBe('provisioning')
+    expect(row.pipelineId).toEqual(['pipe-started'])
+    // And the element rows stay: the running pipelines report against them.
+    expect(
+      await db.select().from(infrastructureElements).where(eq(infrastructureElements.orderId, row.id)),
+    ).toHaveLength(1)
+    // The catch's recovery re-ran the close: the `triggering` sentinel must be
+    // gone, or a later success callback could never settle the order.
+    expect(row.pipelineStatus).not.toHaveProperty('triggering')
+    expect(row.pipelineStatus).toEqual({})
+  })
+
+  it('reports the stored status when the close settled the order before throwing', async () => {
+    /*
+     * All pipelines succeeded, the settle CAS set 'completed', and then the
+     * audit insert threw. The catch used to say the order "was left
+     * provisioning", which is no longer true. Read the row and say what it is.
+     */
+    const { admin, product, env, project } = await buildBase()
+    mockedTriggerWebhooks.mockImplementationOnce(async (_productId, _environmentId, _vars, onStarted) => {
+      await onStarted?.('pipe-1')
+      return { pipelineIds: ['pipe-1'], failures: [] }
+    })
+    vi.mocked(finishOrderTriggerRun).mockImplementationOnce(async (orderId, pipelineIds, failures, reason) => {
+      // Pretend the pipeline's success callback arrived while the fan-out was
+      // still closing, so the real close settles the order ...
+      await db
+        .update(orders)
+        .set({ pipelineStatus: sql`${orders.pipelineStatus} || '{"pipe-1":"success"}'::jsonb` })
+        .where(eq(orders.id, orderId))
+      await vi.mocked(finishOrderTriggerRun)(orderId, pipelineIds, failures, reason)
+      // ... and then the audit insert inside settlement fails.
+      throw new Error('audit exploded')
+    })
+    const result = await createOrder(makeSession(admin), {
+      projectId: project.id,
+      productId: product.id,
+      environmentId: env.id,
+      parameters: {},
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toMatch(/the order is completed/)
+    const [row] = await db.select().from(orders).where(eq(orders.productId, product.id))
+    expect(row.status).toBe('completed')
   })
 })
 
