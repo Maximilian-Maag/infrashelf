@@ -13,6 +13,7 @@ import type { OrderFilters } from '@/lib/services/orders'
  */
 export const ORDER_STATUS_FILTERS = [
   'pending',
+  'scheduled',
   'provisioning',
   'completed',
   'failed',

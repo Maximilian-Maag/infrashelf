@@ -39,6 +39,19 @@ describe('parseOrderFilters', () => {
   })
 
   /*
+   * Spelled out rather than left to the loop above (#621). `scheduled` is a
+   * status orders really reach — `approveOrder` sets it outside a deployment
+   * window — but the list omitted it, so the loop kept passing while
+   * `GET /api/orders?status=scheduled` answered 400. Iterating the list cannot
+   * catch the list drifting from the union; naming the state can.
+   */
+  it('accepts status=scheduled, a state approved orders really hold', () => {
+    const result = parse('status=scheduled')
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.data.status).toBe('scheduled')
+  })
+
+  /*
    * Rejected, not dropped: `status=complete` silently ignored comes back as the
    * full list, which reads as "the filter matched everything" rather than "that
    * is not a status".

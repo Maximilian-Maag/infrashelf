@@ -178,8 +178,16 @@ export const captureProductSnapshot = async (
   // The same resolution the order form rendered and the order service validated
   // against, so the snapshot records the definitions that actually applied rather
   // than every row that happened to match.
+  /*
+   * `projectKnown` mirrors `catalog.ts` (#406, #622). Without a project the
+   * loader returns rows narrowed to EVERY project, and the resolver would treat
+   * each as "narrowed to the project asking" — so a version snapshot could
+   * inherit one project's `type`/`required`/`default`. Version history has no
+   * project to speak of, and an order does, so the flag follows the argument.
+   */
   const defs = resolveParameterDefs(
     await loadApplicableParameters(productId, categoryId, environmentId, projectId),
+    { projectKnown: projectId !== undefined },
   )
 
   return {

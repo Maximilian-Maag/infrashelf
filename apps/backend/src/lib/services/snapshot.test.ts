@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { captureProductSnapshot, REDACTED_DEFAULT } from './snapshot'
 import { db } from '@/lib/db/client'
-import { parameters, productTranslations } from '@/lib/db/schema'
+import { parameters, parameterProjects, productTranslations } from '@/lib/db/schema'
 import { and, eq } from 'drizzle-orm'
+import { narrowingFingerprint } from './admin/parameters'
 import {
   createCategory,
   createProduct,
@@ -11,6 +12,8 @@ import {
   linkProductEnvironment,
   createCostCenter,
   createSize,
+  createProject,
+  createUser,
 } from '@/test/helpers'
 
 const build = async (over?: Parameters<typeof linkProductEnvironment>[2]) => {
@@ -163,6 +166,54 @@ describe('captureProductSnapshot', () => {
       price: '30.00',
       currency: 'USD',
     })
+  })
+
+  /*
+   * #622, the same trap #406 fixed in `catalog.ts`. Without a project the
+   * loader returns rows narrowed to EVERY project, and the resolver defaulted
+   * `projectKnown` to true — so a product-version snapshot, which has no
+   * project to speak of, could record one project's `type`/`required`/`default`
+   * as though it applied to everyone.
+   */
+  it('does not take a project-narrowed definition when no project is asking', async () => {
+    const { cat, product, env } = await build()
+    const owner = await createUser({ role: 'project_manager' })
+    const mine = await createProject(owner.id, 'Webshop')
+    /*
+     * The narrowed row is created FIRST, so it carries the lower id. The
+     * resolver's project-scoped preference alone would hand it to a snapshot
+     * with no project; the awkward order is what makes this assert the flag
+     * rather than a coincidental tie-break.
+     */
+    const [narrowed] = await db
+      .insert(parameters)
+      .values({
+        scope: 'global',
+        scopeId: 0,
+        name: 'REGION',
+        type: 'string',
+        defaultValue: 'for-one-project',
+        narrowingKey: narrowingFingerprint([mine.id]),
+      })
+      .returning()
+    await db.insert(parameterProjects).values({ parameterId: narrowed.id, projectId: mine.id })
+    await db.insert(parameters).values({
+      scope: 'global',
+      scopeId: 0,
+      name: 'REGION',
+      type: 'string',
+      defaultValue: 'everywhere',
+    })
+
+    const region = (snapshot: Awaited<ReturnType<typeof captureProductSnapshot>>) =>
+      snapshot?.parameters.find((p) => p.name === 'REGION')?.defaultValue
+
+    // Version history: no project, so the definition that applies to everybody.
+    expect(region(await captureProductSnapshot(product.id, cat.id, env.id))).toBe('everywhere')
+    // An order for that project still gets the definition narrowed to it.
+    expect(region(await captureProductSnapshot(product.id, cat.id, env.id, undefined, mine.id))).toBe(
+      'for-one-project',
+    )
   })
 
   it('falls back to a placeholder name when there is no English translation', async () => {

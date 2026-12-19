@@ -167,6 +167,55 @@ describe('recheckOrderGates', () => {
       expect(result.message).not.toContain('in total')
     })
 
+    /*
+     * The month a monthly budget counts is the ORDER's, not the approver's
+     * (#620). An order created on the 31st and approved on the 1st spends last
+     * month's ceiling; asking `loadBudgetState(new Date())` counted only this
+     * calendar month, so the order was missing from `committed` and a `block`
+     * budget it alone exceeded let it through.
+     */
+    describe('month boundary (#620)', () => {
+      /** A moment inside the previous calendar month, in UTC like the column. */
+      const lastMonth = (): Date => {
+        const now = new Date()
+        return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 12))
+      }
+
+      it('refuses a monthly budget the order exceeds in its own month', async () => {
+        const { order, user } = await setup({
+          price: '600.00',
+          budget: { amount: '500.00', period: 'monthly' },
+        })
+        await db.update(orders).set({ createdAt: lastMonth() }).where(eq(orders.id, order.id))
+        const actor: CommitActor = { id: user.id, email: user.email, role: 'project_manager' }
+
+        const result = await recheckOrderGates(order.id, context({ seam: 'while approving', actor }))
+
+        expect(result).toMatchObject({ ok: false, status: 409, code: 'budget_blocked' })
+        expect(await auditFor(order.id, 'order.budget_denied')).toHaveLength(1)
+      })
+
+      it('allows an order within its own month, without counting a later month', async () => {
+        const { order, project, product, environment, user } = await setup({
+          price: '400.00',
+          budget: { amount: '500.00', period: 'monthly' },
+        })
+        await db.update(orders).set({ createdAt: lastMonth() }).where(eq(orders.id, order.id))
+        /*
+         * A current-month order that would take the total to 800 if the window
+         * had no upper bound. A lower bound alone (start of the order's month)
+         * counts this row; the month the order belongs to does not.
+         */
+        await createOrder(project.id, product.id, environment.id, user.id, { status: 'pending' })
+        const actor: CommitActor = { id: user.id, email: user.email, role: 'project_manager' }
+
+        const result = await recheckOrderGates(order.id, context({ seam: 'while approving', actor }))
+
+        expect(result.ok).toBe(true)
+        expect(await auditFor(order.id, 'order.budget_denied')).toEqual([])
+      })
+    })
+
     it('never refuses a cost centre with no budget, even with spend against it', async () => {
       const { order, user } = await setup({ price: '10_000.00' })
       const actor: CommitActor = { id: user.id, email: user.email, role: 'project_manager' }

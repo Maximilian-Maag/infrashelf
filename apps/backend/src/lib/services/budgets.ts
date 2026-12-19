@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/lib/db/client'
 import { logAuditWith } from '@/lib/audit'
@@ -139,6 +139,17 @@ export const loadBudgetState = async (
   costCenterId: number,
   now = new Date(),
   executor: Executor = db,
+  /**
+   * The exclusive end of the monthly window, when the caller is asking about a
+   * month that is not the current one (#620).
+   *
+   * `now` alone only opens the window at the first of ITS month, so an order
+   * created last month would be counted beside every order placed since —
+   * including later months that have nothing to do with the decision. Omitted
+   * by every current-month caller, leaving the original lower-bound-only
+   * behaviour and its callers unchanged.
+   */
+  windowEnd?: Date,
 ): Promise<BudgetState | null> => {
   const [centre] = await (executor as Db)
     .select({
@@ -178,7 +189,10 @@ export const loadBudgetState = async (
       and(isNull(orders.costCenterId), eq(projects.costCenterId, costCenterId)),
     ),
   ]
-  if (centre.period === 'monthly') conditions.push(gte(orders.createdAt, startOfMonthUtc(now)))
+  if (centre.period === 'monthly') {
+    conditions.push(gte(orders.createdAt, startOfMonthUtc(now)))
+    if (windowEnd !== undefined) conditions.push(lt(orders.createdAt, windowEnd))
+  }
 
   const rows = await (executor as Db)
     .select({
