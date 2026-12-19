@@ -5,6 +5,7 @@ import { logAuditWith } from '@/lib/audit'
 import { ok, err, type Result } from '@/lib/services/result'
 import { costCenters, orders, projects, exchangeRates, productEnvironments } from '@/lib/db/schema'
 import { linePriceSql, lineCurrencySql } from '@/lib/services/sizes'
+import { readBaseCurrency } from '@/lib/exchange/baseCurrency'
 
 /**
  * What a cost centre has committed, and whether an order may be placed against it (#325).
@@ -97,7 +98,13 @@ const startOfMonthUtc = (now: Date): Date =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
 
 /**
- * Convert through EUR, which is the rate base `exchange_rates` stores against.
+ * Convert between two currencies through the CONFIGURED base, which is what
+ * `exchange_rates` quotes against (FA-11.3, #592), exactly as `costs.toBase`
+ * does.
+ *
+ * The base is 1 by construction and has no row, so it must be read from the
+ * setting rather than assumed to be EUR — a USD-base install stores EUR = 0.9,
+ * and treating EUR as the anchor would under-count a 90 EUR order as 90 USD.
  *
  * Returns null when either leg is missing, so the caller can report the amount
  * as unconverted instead of folding a wrong number into a gate.
@@ -107,18 +114,19 @@ const convert = (
   from: string,
   to: string,
   rates: Record<string, number>,
+  baseCurrency: string,
 ): number | null => {
   if (from === to) return amount
-  const eur = from === 'EUR' ? amount : rates[from] ? amount / rates[from] : null
-  if (eur === null) return null
-  if (to === 'EUR') return eur
-  const rate = rates[to]
-  return rate ? eur * rate : null
+  const fromRate = from === baseCurrency ? 1 : rates[from]
+  if (!fromRate) return null
+  const toRate = to === baseCurrency ? 1 : rates[to]
+  if (!toRate) return null
+  return (amount / fromRate) * toRate
 }
 
 const round = (value: number): number => Math.round(value * 100) / 100
 
-/** Every stored rate, keyed by currency code. EUR is the base and has no row. */
+/** Every stored rate, keyed by currency code. The base currency has no row. */
 const loadRates = async (executor: Executor = db): Promise<Record<string, number>> => {
   const rows = await (executor as Db)
     .select({ code: exchangeRates.currencyCode, rate: exchangeRates.rate })
@@ -210,6 +218,7 @@ export const loadBudgetState = async (
     .where(and(...conditions))
 
   const rates = await loadRates(executor)
+  const baseCurrency = await readBaseCurrency()
 
   let committed = 0
   let unpriced = 0
@@ -217,7 +226,10 @@ export const loadBudgetState = async (
   for (const row of rows) {
     const usingSnapshot = row.snapshotPrice !== null && row.snapshotCurrency !== null
     const rawPrice = usingSnapshot ? row.snapshotPrice : row.livePrice
-    const from = (usingSnapshot ? row.snapshotCurrency : row.liveCurrency) ?? 'EUR'
+    // A row with no recorded currency is one written before currencies were
+    // tracked, and those prices are in the configured base — the default used to
+    // be a literal 'EUR', which is only right while EUR is the base (#617).
+    const from = (usingSnapshot ? row.snapshotCurrency : row.liveCurrency) ?? baseCurrency
     /*
      * `null` is not `'0'`: an order whose offering has been withdrawn and which
      * predates snapshots is UNPRICED, and counting it as free would quietly give
@@ -240,7 +252,7 @@ export const loadBudgetState = async (
       continue
     }
     const line = Number(rawPrice) * (row.quantity ?? 1)
-    const converted = convert(line, from, currency, rates)
+    const converted = convert(line, from, currency, rates, baseCurrency)
     if (converted === null) {
       unconverted.set(from, (unconverted.get(from) ?? 0) + line)
       continue
@@ -390,7 +402,7 @@ export const checkBudget = async (
    * so an order that lands exactly on the limit is inside it and the next one
    * is not.
    */
-  const line = await convertIncoming(incoming, state.currency, executor)
+  const line = await convertIncoming(incoming, state.currency, await readBaseCurrency(), executor)
   const wouldExceed = line.amount !== null && state.committed + line.amount > state.amount
 
   /*
@@ -443,17 +455,20 @@ export const checkBudget = async (
 const convertIncoming = async (
   incoming: IncomingLine | null | undefined,
   budgetCurrency: string,
+  baseCurrency: string,
   executor: Executor = db,
 ): Promise<{ amount: number | null; reason: string | null }> => {
   if (!incoming || incoming.price === null || incoming.price === undefined) {
     return { amount: null, reason: null }
   }
-  const from = incoming.currency ?? 'EUR'
+  // As in `loadBudgetState`: an unrecorded currency means a price stored in the
+  // configured base, which is not necessarily EUR (#617).
+  const from = incoming.currency ?? baseCurrency
   const total = Number(incoming.price) * (incoming.quantity || 1)
   if (!Number.isFinite(total)) return { amount: null, reason: null }
   if (from === budgetCurrency) return { amount: round(total), reason: null }
 
-  const converted = convert(total, from, budgetCurrency, await loadRates(executor))
+  const converted = convert(total, from, budgetCurrency, await loadRates(executor), baseCurrency)
   return converted === null
     ? { amount: null, reason: `${total.toFixed(2)} ${from}` }
     : { amount: round(converted), reason: null }

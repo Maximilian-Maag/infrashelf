@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/lib/db/client'
-import { costCenters, orders, projects, exchangeRates, productEnvironments, auditLog } from '@/lib/db/schema'
+import { appConfig, costCenters, orders, projects, exchangeRates, productEnvironments, auditLog } from '@/lib/db/schema'
 import {
   createCategory, createProduct, createCiSource, createEnvironment,
   linkProductEnvironment, createProject, createUser, createCostCenter, createOrder,
@@ -275,6 +275,54 @@ describe('currency', () => {
     const state = await loadBudgetState(s.centre.id)
     expect(state?.committed).toBe(0)
     expect(state?.unconverted).toEqual([{ currency: 'XYZ', amount: 100 }])
+  })
+
+  /*
+   * The base currency is a setting, not EUR (#592, #617).
+   *
+   * Stored rates are quoted against whatever the base is. With USD as the base,
+   * `EUR = 0.9` means 0.9 EUR per USD, so 90 EUR is 100 USD — the arithmetic the
+   * hardcoded-EUR conversion got wrong in both directions by a factor of 0.9.
+   */
+  const usdBase = async () => {
+    await db.update(appConfig).set({ baseCurrency: 'USD' }).where(eq(appConfig.id, 1))
+    await db.insert(exchangeRates).values([
+      { currencyCode: 'USD', rate: '1' },
+      { currencyCode: 'EUR', rate: '0.9' },
+    ])
+  }
+
+  it('counts committed spend through the configured base, not a fixed EUR (#617)', async () => {
+    await usdBase()
+    const s = await scene('90.00', 'EUR')
+    await db.update(projects).set({ costCenterId: s.centre.id }).where(eq(projects.id, s.project.id))
+    await setBudget(s.centre.id, { amount: '100.00', currency: 'USD', period: 'total', behaviour: 'block' })
+    await placeOrder(s)
+
+    // 90 EUR at 0.9 EUR per USD is 100 USD, so the budget is exactly gone. The
+    // defect counted it as 90 USD and reported 10 USD of room that was not there.
+    const state = await loadBudgetState(s.centre.id)
+    expect(state?.committed).toBe(100)
+    expect(state?.exhausted).toBe(true)
+
+    // And the gate agrees: with the budget spent, any further order is refused.
+    expect((await checkBudget(s.centre.id)).outcome).toBe('block')
+  })
+
+  it('converts an incoming line through the configured base at the block gate (#617)', async () => {
+    await usdBase()
+    const s = await scene()
+    await setBudget(s.centre.id, { amount: '100.00', currency: 'USD', period: 'total', behaviour: 'block' })
+
+    // 95 EUR at 0.9 EUR per USD is 105.56 USD, over the limit; treating EUR as
+    // the anchor saw 95 and let it through.
+    const verdict = await checkBudget(s.centre.id, undefined, { price: '95.00', currency: 'EUR', quantity: 1 })
+    expect(verdict.outcome).toBe('block')
+
+    // 45 EUR is 50 USD, which fits.
+    expect(
+      (await checkBudget(s.centre.id, undefined, { price: '45.00', currency: 'EUR', quantity: 1 })).outcome,
+    ).toBe('ok')
   })
 })
 
