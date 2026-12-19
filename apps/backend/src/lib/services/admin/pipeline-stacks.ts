@@ -1,6 +1,6 @@
 import { db } from '@/lib/db/client'
 import { pipelineStacks, infrastructureElements } from '@/lib/db/schema'
-import { eq, and, ne, sql } from 'drizzle-orm'
+import { eq, and, ne, or, sql } from 'drizzle-orm'
 import { ok, err, type Result } from '@/lib/services/result'
 import { logAudit, changedFields } from '@/lib/audit'
 import { isEmptyUpdate, EMPTY_UPDATE_MESSAGE } from '@/lib/services/updates'
@@ -80,6 +80,40 @@ const liveElementsFor = async (stack: { productId: number; environmentId: number
         eq(infrastructureElements.productId, stack.productId),
         eq(infrastructureElements.environmentId, stack.environmentId),
         ne(infrastructureElements.status, 'decommissioned'),
+      ),
+    )
+  return row?.n ?? 0
+}
+
+/**
+ * Live elements that could actually have been applied by THIS stack.
+ *
+ * `stateKeys` records, per element, the stack ids that provisioned it (#200).
+ * An element that names stacks but not this one was provisioned before this
+ * stack existed — the trigger loop skips stacks absent from a non-empty map
+ * for exactly that reason — so deleting the stack cannot strand it. Only an
+ * element with no recorded map (one that predates `state_keys`, which derives
+ * through every stack of the pair) or one that names this stack is at risk.
+ * Counting the whole product+environment pair instead blocked deleting a
+ * brand-new, never-used stack whenever any sibling element was alive.
+ */
+const liveElementsForStack = async (stack: {
+  id: number
+  productId: number
+  environmentId: number
+}): Promise<number> => {
+  const [row] = await db
+    .select({ n: sql<number>`COUNT(*)::int` })
+    .from(infrastructureElements)
+    .where(
+      and(
+        eq(infrastructureElements.productId, stack.productId),
+        eq(infrastructureElements.environmentId, stack.environmentId),
+        ne(infrastructureElements.status, 'decommissioned'),
+        or(
+          sql`${infrastructureElements.stateKeys} = '{}'::jsonb`,
+          sql`${infrastructureElements.stateKeys} ? ${String(stack.id)}`,
+        ),
       ),
     )
   return row?.n ?? 0
@@ -183,7 +217,7 @@ export const deletePipelineStack = async (
   // resolves triggers by reading the stack row finds none, calls the element
   // decommissioned anyway, and leaves the real VM running with nothing left to
   // reconcile it against (#623).
-  const live = await liveElementsFor(existing)
+  const live = await liveElementsForStack({ ...existing, id: stackId })
   if (live > 0) {
     return err(
       409,
