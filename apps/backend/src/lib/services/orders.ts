@@ -1481,16 +1481,46 @@ export const createPreparedOrder = async (
       // genuinely nothing-started is recorded as failed.
       const started = await anythingStarted(order.id)
       const message = e instanceof Error ? e.message : String(e)
+      let orderStatus = 'provisioning'
       if (!started) {
         await db
           .update(orders)
           .set({ status: 'failed', updatedAt: new Date() })
           .where(eq(orders.id, order.id))
+      } else {
+        /*
+         * A throw inside `finishOrderTriggerRun` can arrive BEFORE its own
+         * UPDATE removed the `triggering` sentinel (a blip on that write), or
+         * AFTER it — from `settleOrderIfComplete`'s audit insert. In the first
+         * case a callback that arrives afterwards is refused the completion
+         * decision because `triggering` never reaches 'success', so the order
+         * would sit in 'provisioning' for ever with no Retry (that state is
+         * deliberately not retryable). Re-running the close with an empty id
+         * list is idempotent — it reconciles nothing, removes the sentinel if
+         * it is still there and re-asks settlement without starting another
+         * apply. Best effort: the original error is still what is reported.
+         */
+        try {
+          await finishOrderTriggerRun(
+            order.id,
+            [],
+            [],
+            `Pipelines of order ${order.id} started; the provisioning request failed to finish recording the run`,
+          )
+        } catch (recoveryError) {
+          console.error(`[orders] Could not close the trigger run for order #${order.id}:`, recoveryError)
+        }
+        const [fresh] = await db
+          .select({ status: orders.status })
+          .from(orders)
+          .where(eq(orders.id, order.id))
+          .limit(1)
+        orderStatus = fresh?.status ?? 'provisioning'
       }
       return err(
         502,
         started
-          ? `Could not start the deployment: ${message} — the order was left provisioning: its pipelines had already started, so marking it failed would offer a retry against the same state`
+          ? `Could not start the deployment: ${message} — its pipelines had already started, so it was not marked failed (the order is ${orderStatus})`
           : `Could not start the deployment: ${message}`,
       )
     }

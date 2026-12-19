@@ -29,7 +29,7 @@ import { db } from '@/lib/db/client'
 import { orders, infrastructureElements, parameters, productEnvironments, products, auditLog, costCenters, projects } from '@/lib/db/schema'
 import { STATE_KEY_NAMESPACE_VAR, stateKeyNamespaceFor } from '@/lib/ci/stateKey'
 import { LIST_MAX_LIMIT } from '@/lib/services/page'
-import { eq, desc } from 'drizzle-orm'
+import { eq, desc, sql } from 'drizzle-orm'
 import {
   createUser,
   createCategory,
@@ -566,6 +566,46 @@ describe('createOrder (admin path)', () => {
     expect(
       await db.select().from(infrastructureElements).where(eq(infrastructureElements.orderId, row.id)),
     ).toHaveLength(1)
+    // The catch's recovery re-ran the close: the `triggering` sentinel must be
+    // gone, or a later success callback could never settle the order.
+    expect(row.pipelineStatus).not.toHaveProperty('triggering')
+    expect(row.pipelineStatus).toEqual({})
+  })
+
+  it('reports the stored status when the close settled the order before throwing', async () => {
+    /*
+     * All pipelines succeeded, the settle CAS set 'completed', and then the
+     * audit insert threw. The catch used to say the order "was left
+     * provisioning", which is no longer true. Read the row and say what it is.
+     */
+    const { admin, product, env, project } = await buildBase()
+    mockedTriggerWebhooks.mockImplementationOnce(async (_productId, _environmentId, _vars, onStarted) => {
+      await onStarted?.('pipe-1')
+      return { pipelineIds: ['pipe-1'], failures: [] }
+    })
+    vi.mocked(finishOrderTriggerRun).mockImplementationOnce(async (orderId, pipelineIds, failures, reason) => {
+      // Pretend the pipeline's success callback arrived while the fan-out was
+      // still closing, so the real close settles the order ...
+      await db
+        .update(orders)
+        .set({ pipelineStatus: sql`${orders.pipelineStatus} || '{"pipe-1":"success"}'::jsonb` })
+        .where(eq(orders.id, orderId))
+      await vi.mocked(finishOrderTriggerRun)(orderId, pipelineIds, failures, reason)
+      // ... and then the audit insert inside settlement fails.
+      throw new Error('audit exploded')
+    })
+    const result = await createOrder(makeSession(admin), {
+      projectId: project.id,
+      productId: product.id,
+      environmentId: env.id,
+      parameters: {},
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toMatch(/the order is completed/)
+    const [row] = await db.select().from(orders).where(eq(orders.productId, product.id))
+    expect(row.status).toBe('completed')
   })
 })
 
