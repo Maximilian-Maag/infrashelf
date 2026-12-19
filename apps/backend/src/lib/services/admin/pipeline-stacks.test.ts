@@ -344,6 +344,41 @@ describe('stateKeyParam is frozen while elements depend on it (#200)', () => {
 })
 
 describe('deletePipelineStack', () => {
+  const seedStackWithElement = async (status: string) => {
+    const seeded = await seedStack()
+    const pm = await createUser({ role: 'project_manager' })
+    const project = await createProject(pm.id)
+    const order = await createOrder(project.id, seeded.p.id, seeded.env.id, pm.id, { status: 'completed' })
+    await createInfraElement(order.id, project.id, seeded.env.id, seeded.p.id, { status })
+    return seeded
+  }
+
+  // Deleting the stack is strictly more destructive than the guarded rename: the
+  // destroy trigger resolves its pipelines from this row, so with the row gone it
+  // "succeeds" against nothing and the element is marked decommissioned while the
+  // VM keeps running (#623).
+  it.each(['active', 'decommissioning'])('refuses while a %s element still exists', async (status) => {
+    const { p, stack } = await seedStackWithElement(status)
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(409)
+
+    const [row] = await db.select().from(pipelineStacks).where(eq(pipelineStacks.id, stack.id))
+    expect(row).toBeDefined()
+  })
+
+  it('deletes once every element is decommissioned', async () => {
+    const { p, stack } = await seedStackWithElement('decommissioned')
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(true)
+    const rows = await db.select().from(pipelineStacks).where(eq(pipelineStacks.id, stack.id))
+    expect(rows.length).toBe(0)
+  })
+
   it('deletes an existing stack successfully', async () => {
     const { p, stack } = await seedStack()
     const result = await deletePipelineStack(p.id, stack.id)

@@ -167,6 +167,33 @@ export const deletePipelineStack = async (
   stackId: number,
   actorId?: number,
 ): Promise<Result<void>> => {
+  const [existing] = await db
+    .select({
+      productId: pipelineStacks.productId,
+      environmentId: pipelineStacks.environmentId,
+    })
+    .from(pipelineStacks)
+    .where(and(eq(pipelineStacks.id, stackId), eq(pipelineStacks.productId, productId)))
+    .limit(1)
+
+  if (!existing) return err(404, 'Not found')
+
+  // Deleting is strictly more destructive than renaming a field, so it carries
+  // the same guard as `updatePipelineStack` — and then some: the teardown that
+  // resolves triggers by reading the stack row finds none, calls the element
+  // decommissioned anyway, and leaves the real VM running with nothing left to
+  // reconcile it against (#623).
+  const live = await liveElementsFor(existing)
+  if (live > 0) {
+    return err(
+      409,
+      `${live} deployed element${live === 1 ? '' : 's'} still derive their Terraform state key ` +
+        `from this stack. Deleting it would leave their teardown with no pipeline to run, so the ` +
+        `portal would report them as decommissioned while the real infrastructure keeps running. ` +
+        `Decommission them first.`,
+    )
+  }
+
   const deleted = await db
     .delete(pipelineStacks)
     .where(and(eq(pipelineStacks.id, stackId), eq(pipelineStacks.productId, productId)))

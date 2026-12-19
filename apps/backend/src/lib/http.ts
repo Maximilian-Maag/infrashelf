@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import type { Result } from '@/lib/services/result'
+import { SUPPORTED_LANGUAGES } from '@/lib/languages'
 
 export const toResponse = <T>(result: Result<T>, successStatus = 200): NextResponse =>
   result.ok
@@ -37,17 +38,6 @@ export const parseRouteId = (raw: string): number | null => {
  */
 export const invalidId = (what = 'id'): NextResponse =>
   NextResponse.json({ error: `Invalid ${what}` }, { status: 400 })
-
-/**
- * The languages this deployment can have translation rows for.
- *
- * The same 25 as `SUPPORTED_LANGUAGES` in the frontend's `lib/i18n.ts` and as
- * `LANGUAGES` in `lib/ai/index.ts`.
- */
-const SUPPORTED_LANGUAGES = new Set([
-  'bg', 'cs', 'da', 'de', 'el', 'en', 'es', 'et', 'fi', 'fr', 'ga', 'hr', 'hu',
-  'it', 'lt', 'lv', 'mt', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv',
-])
 
 /**
  * The language to render product text in for this request.
