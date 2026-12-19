@@ -5,6 +5,7 @@ import { ok, err, type Result } from '@/lib/services/result'
 import { recordProductVersion } from '@/lib/services/versions'
 import { logAudit } from '@/lib/audit'
 import { listAllSizes, SIZE_CODE_MAX_LENGTH, type OfferingSize } from '@/lib/services/sizes'
+import { PRICE_PATTERN, PRICE_MESSAGE, CURRENCY_PATTERN, CURRENCY_MESSAGE } from './money'
 
 /**
  * Admin CRUD for the sizes of one offering (issue #98).
@@ -43,9 +44,6 @@ export interface UpsertSizeInput {
   changelog?: string
   userId?: number | null
 }
-
-/** A price is money: a fixed-point decimal, and never negative. */
-const PRICE_PATTERN = /^\d{1,10}(\.\d{1,2})?$/
 
 /**
  * The code reaches CI as the SIZE variable and is stored on order lines, so it is
@@ -107,12 +105,12 @@ export const upsertSize = async (
 
   const price = (input.price ?? '0').trim()
   if (!PRICE_PATTERN.test(price)) {
-    return err(400, 'The price must be a non-negative amount with at most two decimals')
+    return err(400, PRICE_MESSAGE)
   }
 
   const currency = (input.currency ?? 'EUR').trim().toUpperCase()
-  if (!/^[A-Z]{3}$/.test(currency)) {
-    return err(400, 'The currency must be a three-letter code')
+  if (!CURRENCY_PATTERN.test(currency)) {
+    return err(400, CURRENCY_MESSAGE)
   }
 
   const values = {
@@ -461,10 +459,10 @@ export const saveSizeRow = async (
 
     const price = (cell.price ?? '0').trim()
     if (!PRICE_PATTERN.test(price)) {
-      return err(400, 'The price must be a non-negative amount with at most two decimals')
+      return err(400, PRICE_MESSAGE)
     }
     const currency = (cell.currency ?? 'EUR').trim().toUpperCase()
-    if (!/^[A-Z]{3}$/.test(currency)) return err(400, 'The currency must be a three-letter code')
+    if (!CURRENCY_PATTERN.test(currency)) return err(400, CURRENCY_MESSAGE)
 
     wanted.set(cell.environmentId, { price, currency })
   }

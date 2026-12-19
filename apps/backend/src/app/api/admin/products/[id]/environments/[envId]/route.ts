@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireRole, isAuth } from '@/lib/auth/middleware'
 import { toResponse, parseRouteId, invalidId } from '@/lib/http'
-import { createProductEnvironment, deleteProductEnvironment } from '@/lib/services/admin/products'
+import { updateProductEnvironment, deleteProductEnvironment } from '@/lib/services/admin/products'
 
 const UpdateProductEnvironmentSchema = z.object({
   price: z.string().optional(),
@@ -35,9 +35,12 @@ export async function PUT(
     return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 })
   }
 
+  // PUT is an update of an offering that must already exist. Routing it through
+  // the upsert re-created a deleted offering at the defaults, so a retry answered
+  // 200 over a row nobody meant to bring back (#624). POST on the collection is
+  // the create/upsert; the service 404s when there is nothing to update.
   return toResponse(
-    await createProductEnvironment(productId, {
-      environmentId,
+    await updateProductEnvironment(productId, environmentId, {
       ...parsed.data,
       userId: session.id,
     }),

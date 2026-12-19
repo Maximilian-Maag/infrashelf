@@ -19,6 +19,7 @@ import {
 } from '@/lib/db/schema'
 import { eq } from 'drizzle-orm'
 import { isLoopback } from '@/lib/ci/transport'
+import { stateKeyBase, stateKeyNamespaceFor } from '@/lib/ci/stateKey'
 import { encryptSecret, isSecretEncryptionConfigured, secretEncryptionUnavailableReason } from '@/lib/crypto/secrets'
 
 /**
@@ -435,14 +436,19 @@ export const seedDemoData = async (): Promise<{ created: boolean }> => {
      * `hostname` as the state key because it is the first product's required
      * parameter, so every order carries one.
      */
+    let seededStackId: number | undefined
     if (seedsPipelineStack()) {
-      await tx.insert(pipelineStacks).values({
-        productId: created[0].id,
-        environmentId: frankfurt.id,
-        name: 'Gateway VM',
-        stateKeyParam: 'hostname',
-        steps: [{ template: 'linode/virtual-machine', stateSuffix: 'vm', execOrder: 0 }],
-      })
+      const [stack] = await tx
+        .insert(pipelineStacks)
+        .values({
+          productId: created[0].id,
+          environmentId: frankfurt.id,
+          name: 'Gateway VM',
+          stateKeyParam: 'hostname',
+          steps: [{ template: 'linode/virtual-machine', stateSuffix: 'vm', execOrder: 0 }],
+        })
+        .returning({ id: pipelineStacks.id })
+      seededStackId = stack?.id
     }
 
     // Orders across the states the UI renders differently: a completed one with
@@ -492,6 +498,21 @@ export const seedDemoData = async (): Promise<{ created: boolean }> => {
         productId: created[0].id,
         status: 'active',
         parameters: { hostname: 'gateway-01', admin_password: 'demo-only' },
+        // The seeded element was applied by the seeded stack, so record that
+        // relationship like real provisioning does (#200); without it the
+        // stack looks like it might back every element of the pair and cannot
+        // be deleted even after a fresh stack was added alongside it.
+        ...(seededStackId
+          ? {
+              stateKeys: {
+                [String(seededStackId)]: stateKeyBase({
+                  param: 'gateway-01',
+                  orderId: String(completed.id),
+                  namespace: stateKeyNamespaceFor(completed.id),
+                }),
+              },
+            }
+          : {}),
         outputs: { ip_address: '203.0.113.10', hostname: 'gateway-01' },
         deployedAt: new Date(),
       },

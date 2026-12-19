@@ -809,6 +809,34 @@ describe('listTranslations / upsertTranslation', () => {
     expect(fr.length).toBe(1)
     expect(fr[0].name).toBe('New FR')
   })
+
+  // The foreign key used to be the first thing to notice, and a 23503 surfaced as
+  // an uncaught 500 where every sibling verb answers 404 (#627).
+  it('returns 404 when the product does not exist', async () => {
+    const result = await upsertTranslation(999_999, 'de', { name: 'Geist', description: '' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(404)
+      expect(result.message).toBe('Product not found')
+    }
+  })
+
+  // A row under a code nothing reads is dead weight, and the audit entry claiming
+  // a translation exists is worse than that (#627).
+  it('rejects a language code outside the supported set', async () => {
+    const cat = await createCategory()
+    const p = await seedProduct(cat.id, 'P')
+
+    const result = await upsertTranslation(p.id, 'zz', { name: 'Zed', description: '' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(400)
+
+    const rows = await db
+      .select()
+      .from(productTranslations)
+      .where(eq(productTranslations.productId, p.id))
+    expect(rows.map((r) => r.languageCode)).not.toContain('zz')
+  })
 })
 
 describe('product environments', () => {
@@ -854,7 +882,60 @@ describe('product environments', () => {
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.data.currency).toBe('CHF')
+      expect(result.data.price).toBe('99.99')
     }
+  })
+
+  // `price` lands in NUMERIC(12,2) with no CHECK behind it: 'abc' was a Postgres
+  // 22P02 surfaced as a 500, and '-5' was stored and then SUBTRACTED from spend,
+  // handing a `block` budget room it never had (#625).
+  it.each(['abc', '12,50', '-5'])('rejects the price %s on create', async (price) => {
+    const { p, env } = await buildEnv()
+
+    const result = await createProductEnvironment(p.id, { environmentId: env.id, price })
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(400)
+      expect(result.message).toMatch(/non-negative amount/i)
+    }
+    const listed = await listProductEnvironments(p.id)
+    expect(listed.ok && listed.data.length).toBe(0)
+  })
+
+  it('rejects a malformed or negative price on update', async () => {
+    const { p, env } = await buildEnv()
+    await createProductEnvironment(p.id, { environmentId: env.id, price: '1.00' })
+
+    for (const price of ['abc', '-5']) {
+      const result = await updateProductEnvironment(p.id, env.id, { price })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.status).toBe(400)
+    }
+
+    const listed = await listProductEnvironments(p.id)
+    expect(listed.ok && listed.data[0].price).toBe('1.00')
+  })
+
+  // Consistent with sizes.ts: a lower-case code is a spelling of the same
+  // currency, normalised rather than refused. Stored as-is it made `costs.toBase`
+  // miss every rate and land every order in `unconverted` (#625).
+  it('upper-cases the currency on create and update', async () => {
+    const { p, env } = await buildEnv()
+
+    const created = await createProductEnvironment(p.id, { environmentId: env.id, currency: 'usd' })
+    expect(created.ok && created.data.currency).toBe('USD')
+
+    const updated = await updateProductEnvironment(p.id, env.id, { currency: 'chf' })
+    expect(updated.ok && updated.data.currency).toBe('CHF')
+  })
+
+  it('rejects a currency that is not three letters', async () => {
+    const { p, env } = await buildEnv()
+
+    const result = await createProductEnvironment(p.id, { environmentId: env.id, currency: 'EURO' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(400)
   })
 
   it('deleteProductEnvironment returns 404 for unknown pair, removes existing', async () => {

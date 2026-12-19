@@ -3366,9 +3366,10 @@ registry.registerPath({
         },
       },
     },
-    400: { description: 'Bad request' },
+    400: { description: 'Bad request, or the language code is not one of the supported 25' },
     401: { description: 'Unauthorized' },
     403: { description: 'Forbidden' },
+    404: { description: 'Product not found' },
   },
 })
 
@@ -4155,6 +4156,12 @@ registry.registerPath({
     401: { description: 'Unauthorized' },
     403: { description: 'Forbidden: not root' },
     404: { description: 'Product or stack not found' },
+    409: {
+      description:
+        'Refused while any element provisioned through this stack is still standing ' +
+        '(not decommissioned). Its teardown resolves its triggers from this row, so deleting it ' +
+        'first leaves the infrastructure running while the portal reports it as decommissioned.',
+    },
   },
 })
 

@@ -344,6 +344,72 @@ describe('stateKeyParam is frozen while elements depend on it (#200)', () => {
 })
 
 describe('deletePipelineStack', () => {
+  const seedStackWithElement = async (status: string, stateKeys?: Record<string, string>) => {
+    const seeded = await seedStack()
+    const pm = await createUser({ role: 'project_manager' })
+    const project = await createProject(pm.id)
+    const order = await createOrder(project.id, seeded.p.id, seeded.env.id, pm.id, { status: 'completed' })
+    await createInfraElement(order.id, project.id, seeded.env.id, seeded.p.id, {
+      status,
+      ...(stateKeys ? { stateKeys } : {}),
+    })
+    return seeded
+  }
+
+  // Deleting the stack is strictly more destructive than the guarded rename: the
+  // destroy trigger resolves its pipelines from this row, so with the row gone it
+  // "succeeds" against nothing and the element is marked decommissioned while the
+  // VM keeps running (#623).
+  it.each(['active', 'decommissioning'])('refuses while a %s element still exists', async (status) => {
+    const { p, stack } = await seedStackWithElement(status)
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(409)
+
+    const [row] = await db.select().from(pipelineStacks).where(eq(pipelineStacks.id, stack.id))
+    expect(row).toBeDefined()
+  })
+
+  it('deletes once every element is decommissioned', async () => {
+    const { p, stack } = await seedStackWithElement('decommissioned')
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(true)
+    const rows = await db.select().from(pipelineStacks).where(eq(pipelineStacks.id, stack.id))
+    expect(rows.length).toBe(0)
+  })
+
+  // Elements record the stacks that provisioned them (#200). One that names
+  // other stacks was provisioned before this one existed, and the trigger loop
+  // skips it, so this stack's deletion cannot strand it. This is the case the
+  // e2e create → delete flow hits when a product already has a live element.
+  it('allows deleting a stack no live element records', async () => {
+    const { p, stack } = await seedStackWithElement('active', { '999999': 'older-stack-vm' })
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(true)
+  })
+
+  it('refuses while a live element names this stack in its stateKeys', async () => {
+    const { p, stack } = await seedStack()
+    const pm = await createUser({ role: 'project_manager' })
+    const project = await createProject(pm.id)
+    const order = await createOrder(project.id, p.id, stack.environmentId, pm.id, { status: 'completed' })
+    await createInfraElement(order.id, project.id, stack.environmentId, p.id, {
+      status: 'active',
+      stateKeys: { [String(stack.id)]: 'gateway-01-vm' },
+    })
+
+    const result = await deletePipelineStack(p.id, stack.id)
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(409)
+  })
+
   it('deletes an existing stack successfully', async () => {
     const { p, stack } = await seedStack()
     const result = await deletePipelineStack(p.id, stack.id)

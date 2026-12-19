@@ -33,6 +33,8 @@ import {
   detectImageMime,
 } from '@/lib/services/imageUpload'
 import { productNameSql, productDescriptionSql } from '@/lib/db/productText'
+import { isSupportedLanguage } from '@/lib/languages'
+import { PRICE_PATTERN, PRICE_MESSAGE, CURRENCY_PATTERN, CURRENCY_MESSAGE } from './money'
 
 // Re-exported from their new home in `imageUpload.ts`: the branding logo needs the
 // same sniffing and the same cap, and it should not have to import them through
@@ -1041,6 +1043,22 @@ export const upsertTranslation = async (
   input: UpsertTranslationInput,
   actorId?: number,
 ): Promise<Result<ProductTranslation>> => {
+  // `lang` comes straight from the path, and a row under an unsupported code is
+  // one nothing reads: every reader goes through `requestLang`, which only ever
+  // resolves a code in this set. Writing it would also leave an audit entry
+  // claiming a translation exists (#627).
+  if (!isSupportedLanguage(lang)) return err(400, 'Unsupported language code')
+
+  // Checked before the insert: without it the foreign key is the first thing to
+  // notice, and a 23503 surfaces as an uncaught 500 while every sibling verb
+  // answers 404 for an id that names nothing (#627).
+  const [product] = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(eq(products.id, id))
+    .limit(1)
+  if (!product) return err(404, 'Product not found')
+
   // Only the fields the caller actually sent are overwritten: the AI translator
   // and the admin form both write name+description without knowing about the long
   // text, and an absent key must not blank out prose somebody wrote by hand.
@@ -1125,14 +1143,21 @@ export const createProductEnvironment = async (
 ): Promise<Result<ProductEnvironment>> => {
   const {
     environmentId,
-    price = '0',
-    currency = 'EUR',
     costCenterMode = 'project',
     forcedCostCenter = false,
     overheadCostCenterId = null,
     trialEnabled = false,
     trialDurationMinutes = 30,
   } = input
+
+  // `price` and `currency` land in `NUMERIC(12,2)` and a varchar with no CHECK
+  // behind either, so this pattern is the only thing between a typo and a
+  // Postgres 22P02 surfaced as an uncaught 500 — or between a negative amount and
+  // a spend report that goes DOWN. Same rules as the sizes service (#625).
+  const price = (input.price ?? '0').trim()
+  if (!PRICE_PATTERN.test(price)) return err(400, PRICE_MESSAGE)
+  const currency = (input.currency ?? 'EUR').trim().toUpperCase()
+  if (!CURRENCY_PATTERN.test(currency)) return err(400, CURRENCY_MESSAGE)
 
   const validated = await validateOverheadCostCenter(overheadCostCenterId)
   if (!validated.ok) return validated
@@ -1212,20 +1237,13 @@ export const updateProductEnvironment = async (
   envId: number,
   input: UpdateProductEnvironmentInput,
 ): Promise<Result<ProductEnvironment>> => {
-  // `userId` is injected by the route, so the emptiness that matters is "no
-  // column and no changelog" — a bare `{}` reached `.set({})` and 500'd.
-  const { changelog: changelogOnly, userId: _actor, ...mutable } = input
-  if (changelogOnly === undefined && isEmptyUpdate(mutable)) {
-    return err(400, EMPTY_UPDATE_MESSAGE)
-  }
+  const { changelog, userId, ...columns } = input
 
-  const validated = await validateOverheadCostCenter(input.overheadCostCenterId)
-  if (!validated.ok) return validated
-
-  if (input.trialDurationMinutes !== undefined && input.trialDurationMinutes <= 0) {
-    return err(400, 'The trial duration must be at least one minute')
-  }
-
+  // Read first, before deciding anything else: a PUT that names an offering which
+  // does not exist has to 404 whatever its body holds. It used to upsert one back
+  // at the default price, currency and cost-centre mode, so a retried PUT after a
+  // delete silently recreated the offering (#624). This row is also the "before"
+  // the history entry needs.
   const [previous] = await db
     .select()
     .from(productEnvironments)
@@ -1237,7 +1255,35 @@ export const updateProductEnvironment = async (
     )
     .limit(1)
 
-  const { changelog, userId, ...columns } = input
+  if (!previous) return err(404, 'Not found')
+
+  // `userId` is injected by the route, so the emptiness that matters is "no
+  // column and no changelog" — a bare `{}` reached `.set({})` and 500'd.
+  if (changelog === undefined && isEmptyUpdate(columns)) {
+    return err(400, EMPTY_UPDATE_MESSAGE)
+  }
+
+  // Same rules as the create path: `price` and `currency` are stored with no CHECK
+  // behind them, so an unvalidated typo is a 500 and a negative amount lowers
+  // reported spend (#625).
+  if (columns.price !== undefined) {
+    const price = columns.price.trim()
+    if (!PRICE_PATTERN.test(price)) return err(400, PRICE_MESSAGE)
+    columns.price = price
+  }
+  if (columns.currency !== undefined) {
+    const currency = columns.currency.trim().toUpperCase()
+    if (!CURRENCY_PATTERN.test(currency)) return err(400, CURRENCY_MESSAGE)
+    columns.currency = currency
+  }
+
+  const validated = await validateOverheadCostCenter(input.overheadCostCenterId)
+  if (!validated.ok) return validated
+
+  if (input.trialDurationMinutes !== undefined && input.trialDurationMinutes <= 0) {
+    return err(400, 'The trial duration must be at least one minute')
+  }
+
   const [updated] = await db
     .update(productEnvironments)
     .set(columns)
@@ -1254,7 +1300,7 @@ export const updateProductEnvironment = async (
   await recordProductVersion({
     productId: id,
     environmentId: envId,
-    summary: previous ? describeOfferingChange(previous, updated) : 'Offering updated',
+    summary: describeOfferingChange(previous, updated),
     changelog,
     userId: userId ?? null,
   })
