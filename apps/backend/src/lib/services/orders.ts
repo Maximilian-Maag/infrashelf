@@ -43,6 +43,7 @@ import { substitutionsByEmail } from '@/lib/services/delegations'
 import { resolveOfferingPrice, validateQuantity } from '@/lib/services/sizes'
 import { productNameSql } from '@/lib/db/productText'
 import { evaluateOrderPolicy } from '@/lib/policy/gate'
+import { anythingStarted } from '@/lib/services/windowPolicy'
 
 export interface OrderRow {
   id: number
@@ -1472,11 +1473,26 @@ export const createPreparedOrder = async (
       // and nothing polls (issue #132). The approval path releases its claim for
       // the same reason; this one has no claim to release, so it records the
       // truth instead.
-      await db
-        .update(orders)
-        .set({ status: 'failed', updatedAt: new Date() })
-        .where(eq(orders.id, order.id))
-      return err(502, `Could not start the deployment: ${e instanceof Error ? e.message : String(e)}`)
+      //
+      // The same question the approval and window paths ask (issue #619): a
+      // throw from the bracket that CLOSES the run arrives with pipelines
+      // already running, and `failed` would offer a Retry that claims the order
+      // back to 'provisioning' and fires a second apply at the same state. Only
+      // genuinely nothing-started is recorded as failed.
+      const started = await anythingStarted(order.id)
+      const message = e instanceof Error ? e.message : String(e)
+      if (!started) {
+        await db
+          .update(orders)
+          .set({ status: 'failed', updatedAt: new Date() })
+          .where(eq(orders.id, order.id))
+      }
+      return err(
+        502,
+        started
+          ? `Could not start the deployment: ${message} — the order was left provisioning: its pipelines had already started, so marking it failed would offer a retry against the same state`
+          : `Could not start the deployment: ${message}`,
+      )
     }
 
     await logAudit(

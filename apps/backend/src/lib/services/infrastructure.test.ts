@@ -896,6 +896,33 @@ describe('retryProvisioning', () => {
       }
     })
 
+    /*
+     * The clicked element gone too (#618). The old `: [infra]` fallback ignored
+     * its status and re-applied at a destroyed state — and, for a mid-teardown
+     * element, raced the running destroy against the same TF_STATE_NAME.
+     */
+    it.each(['decommissioning', 'decommissioned'] as const)(
+      'refuses a retry when the clicked element itself is %s',
+      async (status) => {
+        const { admin, el, order } = await failedDeployment()
+        await db
+          .update(infrastructureElements)
+          .set({ status })
+          .where(eq(infrastructureElements.id, el.id))
+        mockedWebhooks.mockClear()
+
+        const result = await retryProvisioning(makeSession(admin), el.id)
+
+        expect(result.ok).toBe(false)
+        if (result.ok) return
+        expect(result.status).toBe(400)
+        // Nothing was fired at the state, and nothing was rewritten.
+        expect(mockedWebhooks).not.toHaveBeenCalled()
+        expect((await infraRow(el.id)).status).toBe(status)
+        expect((await orderRow(order.id)).status).toBe('failed')
+      },
+    )
+
     it('still re-fires the active siblings', async () => {
       const ctx = await failedDeployment()
       await createInfraElement(ctx.order.id, ctx.project.id, ctx.env.id, ctx.product.id, {
