@@ -73,7 +73,7 @@ describe('refreshRates', () => {
 
     await refreshRates()
 
-    expect(fetchMock).toHaveBeenCalledWith('https://api.exchangerate.host/latest')
+    expect(fetchMock).toHaveBeenCalledWith('https://allratestoday.com/api/open/latest/EUR')
     // `numeric(18,6)`, so the stored value comes back at the column's scale:
     // six decimal places is the precision a rate is kept at, and the padding is
     // Postgres's, not the string conversion's.

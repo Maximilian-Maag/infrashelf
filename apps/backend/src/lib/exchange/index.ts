@@ -22,7 +22,7 @@ interface ExchangeRateApiResponse {
  * every cost figure in the portal converts through yesterday's numbers, and the
  * caller reports a successful refresh.
  *
- * A refusal is the honest answer because a real one carries 150+ currencies — the
+ * A refusal is the honest answer because a real one carries dozens of currencies — the
  * empty map is never a legitimate answer, only a shape that looks like one.
  */
 const readRates = (raw: unknown): [string, number][] => {
@@ -88,7 +88,7 @@ const reBaseOnto = (
  */
 export const refreshRates = async (): Promise<number> => {
   const apiUrl =
-    process.env.EXCHANGE_RATE_API_URL ?? 'https://api.exchangerate.host/latest'
+    process.env.EXCHANGE_RATE_API_URL ?? 'https://allratestoday.com/api/open/latest/EUR'
 
   const res = await fetch(apiUrl)
   if (!res.ok) throw new Error(`Exchange rate fetch failed: ${res.status}`)
