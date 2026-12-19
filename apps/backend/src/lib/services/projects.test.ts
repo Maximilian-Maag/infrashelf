@@ -25,6 +25,7 @@ import {
   createEnvironment,
   createOrder as seedOrder,
   createInfraElement,
+  createCostCenter,
 } from '@/test/helpers'
 
 const mockedWebhooks = vi.mocked(triggerProductWebhooksTracked)
@@ -109,6 +110,40 @@ describe('createProject', () => {
       expect(result.data.description).toBe('desc')
     }
   })
+
+  // Written straight through, an id that does not exist reached the foreign key
+  // and escaped as an unhandled 500 (#629).
+  it('returns 400 for a cost center that does not exist', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const result = await createProject(makeSession(pm), { name: 'P', costCenterId: 999_999 })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(400)
+      expect(result.message).toBe('Cost center not found')
+    }
+  })
+
+  it('returns 400 for an inactive cost center', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const cc = await createCostCenter({ active: false })
+    const result = await createProject(makeSession(pm), { name: 'P', costCenterId: cc.id })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(400)
+      expect(result.message).toBe('Cost center is not active')
+    }
+
+    const rows = await db.select().from(projects).where(eq(projects.ownerId, pm.id))
+    expect(rows).toHaveLength(0)
+  })
+
+  it('accepts an active cost center', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const cc = await createCostCenter({ active: true })
+    const result = await createProject(makeSession(pm), { name: 'P', costCenterId: cc.id })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.data.costCenterId).toBe(cc.id)
+  })
 })
 
 describe('updateProject', () => {
@@ -147,6 +182,49 @@ describe('updateProject', () => {
     const [dbProj] = await db.select().from(projects).where(eq(projects.id, p.id))
     expect(dbProj.name).toBe('Updated')
     expect(dbProj.description).toBe('New desc')
+  })
+
+  it('returns 400 for a cost center that does not exist', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const p = await seedProject(pm.id)
+
+    const result = await updateProject(makeSession(pm), p.id, { costCenterId: 999_999 })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(400)
+      expect(result.message).toBe('Cost center not found')
+    }
+
+    const [row] = await db.select().from(projects).where(eq(projects.id, p.id))
+    expect(row.costCenterId).toBeNull()
+  })
+
+  it('returns 400 for an inactive cost center', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const p = await seedProject(pm.id)
+    const cc = await createCostCenter({ active: false })
+
+    const result = await updateProject(makeSession(pm), p.id, { costCenterId: cc.id })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(400)
+
+    const [row] = await db.select().from(projects).where(eq(projects.id, p.id))
+    expect(row.costCenterId).toBeNull()
+  })
+
+  it('accepts an active cost center and null clears it', async () => {
+    const pm = await createUser({ role: 'project_manager' })
+    const p = await seedProject(pm.id)
+    const cc = await createCostCenter({ active: true })
+
+    const assigned = await updateProject(makeSession(pm), p.id, { costCenterId: cc.id })
+    expect(assigned.ok).toBe(true)
+    if (assigned.ok) expect(assigned.data.costCenterId).toBe(cc.id)
+
+    // Null means "no cost centre", which is a real value here, not a missing one.
+    const cleared = await updateProject(makeSession(pm), p.id, { costCenterId: null })
+    expect(cleared.ok).toBe(true)
+    if (cleared.ok) expect(cleared.data.costCenterId).toBeNull()
   })
 })
 

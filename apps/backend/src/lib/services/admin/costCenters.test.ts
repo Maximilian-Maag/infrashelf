@@ -47,6 +47,23 @@ describe('createCostCenter', () => {
       expect(result.data.active).toBe(true)
     }
   })
+
+  // The unique index on `code` raised 23505 out of the service, so POSTing an
+  // existing code answered 500 with the driver's "Failed query" text (#626).
+  it('returns 409, not a 500, for a duplicate code', async () => {
+    const first = await createCostCenter({ code: 'DUP', name: 'First' })
+    expect(first.ok).toBe(true)
+
+    const result = await createCostCenter({ code: 'DUP', name: 'Second' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(409)
+      expect(result.message).toBe('A cost center with that code already exists')
+    }
+
+    const rows = await db.select().from(costCenters).where(eq(costCenters.code, 'DUP'))
+    expect(rows).toHaveLength(1)
+  })
 })
 
 describe('getCostCenterById', () => {
@@ -83,6 +100,24 @@ describe('updateCostCenter', () => {
       expect(result.data.name).toBe('New')
       expect(result.data.active).toBe(false)
     }
+  })
+
+  // Renaming CC1 to an existing CC2 raised the same 23505 as a duplicate create
+  // and escaped as a 500 (#626).
+  it('returns 409, not a 500, when renaming to an existing code', async () => {
+    const existing = await createCostCenter({ code: 'TAKEN', name: 'Taken' })
+    const other = await createCostCenter({ code: 'MINE', name: 'Mine' })
+    if (!existing.ok || !other.ok) throw new Error('seed failed')
+
+    const result = await updateCostCenter(other.data.id, { code: 'TAKEN' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(409)
+      expect(result.message).toBe('A cost center with that code already exists')
+    }
+
+    const rows = await db.select().from(costCenters).where(eq(costCenters.id, other.data.id))
+    expect(rows[0].code).toBe('MINE')
   })
 })
 
