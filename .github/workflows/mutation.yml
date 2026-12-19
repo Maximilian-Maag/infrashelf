@@ -82,14 +82,18 @@ jobs:
       # so; that is what the person pressing the button meant.
       #
       # Matched with a shell glob rather than `compgen`/`find` so the answer is
-      # the same one Stryker will get: a pattern that matches nothing stays
-      # literal, and `-e` on it is false.
+      # the same one Stryker will get: `globstar` makes `**` span directories
+      # the way micromatch does, and `nullglob` makes a pattern that matches
+      # nothing expand to nothing rather than stay literal — so a `**` pattern
+      # that names no file leaves `found` false instead of the loop running
+      # once against the literal string.
       - name: Does the scope name anything here?
         id: scope
         working-directory: apps/${{ matrix.app }}
         env:
           SCOPE: ${{ inputs.scope }}
         run: |
+          shopt -s globstar nullglob
           if [ -z "${SCOPE:-}" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
