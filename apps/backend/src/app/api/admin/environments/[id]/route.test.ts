@@ -88,6 +88,25 @@ describe('PUT /api/admin/environments/[id]', () => {
     expect(body.name).toBe('Updated Env')
   })
 
+  // #630: the update path must refuse what the create path refuses, or a valid
+  // environment can be edited into one carrying credentials in plaintext.
+  it.each([
+    ['embedded credentials', 'https://user:secret@example.com/hook'],
+    ['a query string', 'https://example.com/hook?token=abc'],
+    ['a fragment', 'https://example.com/hook#fragment'],
+    ['a non-http scheme', 'ftp://example.com/hook'],
+  ])('returns 400 for a webhookUrl with %s', async (_name, webhookUrl) => {
+    const admin = await createUser({ role: 'admin' })
+    const ci = await createCiSource()
+    const env = await createEnvironment(ci.id)
+    const auth = await makeAuthHeader(admin)
+    const res = await PUT(
+      makeReq(String(env.id), 'PUT', { webhookUrl }, auth),
+      { params: Promise.resolve({ id: String(env.id) }) },
+    )
+    expect(res.status).toBe(400)
+  })
+
   // Issue #144: the operator must still be able to REPLACE the outbound token even
   // though no read path hands it back — otherwise "never return it" would mean
   // "never rotate it".

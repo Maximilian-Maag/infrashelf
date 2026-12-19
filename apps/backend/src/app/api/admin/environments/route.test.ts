@@ -96,6 +96,32 @@ describe('POST /api/admin/environments', () => {
     expect(res.status).toBe(400)
   })
 
+  /*
+   * #630. `z.string().url()` accepted all of these. Credentials would be stored
+   * in plaintext and returned by the list endpoint; a query string or fragment
+   * changes what `validateWebUrl`/`triggerPipeline` append to. Refusal, not
+   * normalisation — an operator who pasted a password should be told.
+   */
+  it.each([
+    ['embedded credentials', 'https://user:secret@example.com/hook'],
+    ['a query string', 'https://example.com/hook?token=abc'],
+    ['a fragment', 'https://example.com/hook#fragment'],
+    ['a non-http scheme', 'ftp://example.com/hook'],
+  ])('returns 400 for a webhookUrl with %s', async (_name, webhookUrl) => {
+    const admin = await createUser({ role: 'admin' })
+    const ci = await createCiSource()
+    const auth = await makeAuthHeader(admin)
+    const res = await POST(
+      makeReq(
+        'http://localhost/api/admin/environments',
+        'POST',
+        { name: 'Env', ciSourceId: ci.id, webhookUrl, webhookToken: 'token' },
+        auth,
+      ),
+    )
+    expect(res.status).toBe(400)
+  })
+
   it('creates environment for admin', async () => {
     const admin = await createUser({ role: 'admin' })
     const ci = await createCiSource()

@@ -29,14 +29,20 @@ import { toResponse } from '@/lib/http'
  * their key and far below anything that fills a table.
  *
  * Same known limit as the login route: the counter is an in-process Map, so the
- * cap is per backend process, and without `TRUST_PROXY` there is no trustworthy
- * client address and no bucket at all.
+ * cap is per backend process.
+ *
+ * Without `TRUST_PROXY` (the documented default) `clientIp` is null for every
+ * caller, and skipping the bucket then leaves the insert uncapped (#632). Those
+ * calls share one fallback key instead: coarse, since one honest client can
+ * spend the budget for everyone behind the same unknown address, but bounded —
+ * and thirty in fifteen minutes is far above a person finding their key. The
+ * alternative is no cap at all on an unauthenticated insert.
  */
 const optionsLimit = createRateLimitBucket(30, 15 * 60 * 1000)
 
 export async function POST(req: NextRequest) {
   const addr = clientIp(req)
-  if (addr !== null && optionsLimit.isRateLimited(`ip|${addr}`)) {
+  if (optionsLimit.isRateLimited(`ip|${addr ?? 'unknown'}`)) {
     return NextResponse.json(
       { error: 'Too many sign-in attempts. Wait a few minutes and try again.' },
       { status: 429 },

@@ -93,6 +93,24 @@ describe('starting a ceremony that names nobody', () => {
     // The decision that makes this two factors rather than one.
     expect(opts.userVerification).toBe('required')
   })
+
+  // #632. Rows used to be deleted only when their own challenge came back, so an
+  // abandoned sign-in stayed forever. The sweep must remove those and nothing
+  // else: another caller's unexpired ceremony is not this request's to destroy.
+  it('sweeps expired challenges on the next start, and leaves live ones alone', async () => {
+    await db.insert(webauthnLoginChallenges).values([
+      { challenge: 'expired', expiresAt: new Date(Date.now() - 60_000) },
+      { challenge: 'still-live', expiresAt: new Date(Date.now() + 60_000) },
+    ])
+
+    await issueChallenge()
+
+    const rows = await db.select().from(webauthnLoginChallenges)
+    const challenges = rows.map((row) => row.challenge)
+    expect(challenges).not.toContain('expired')
+    expect(challenges).toContain('still-live')
+    expect(challenges).toContain('login-challenge')
+  })
 })
 
 describe('an assertion that names nobody signs its owner in', () => {

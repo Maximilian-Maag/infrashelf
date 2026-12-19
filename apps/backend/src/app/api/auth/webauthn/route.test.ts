@@ -151,3 +151,30 @@ describe('POST /api/auth/webauthn/verify', () => {
     expect(await db.select().from(sessions)).toHaveLength(0)
   })
 })
+
+/*
+ * #632, at the surface. Without `TRUST_PROXY` — the documented default — every
+ * caller has no trustworthy address, and the cap used to be skipped entirely, so
+ * each call still inserted a challenge row. They now share one fallback bucket.
+ *
+ * Last in the file on purpose: it exhausts that shared bucket, and earlier tests
+ * must keep their budget.
+ */
+describe('POST /api/auth/webauthn/options — no trustworthy address', () => {
+  it('caps a nameless caller eventually instead of inserting without bound', async () => {
+    const prev = process.env.TRUST_PROXY
+    delete process.env.TRUST_PROXY
+    try {
+      const statuses: number[] = []
+      // Comfortably past the thirty-per-window cap, so the case cannot pass just
+      // because earlier tests in this file had not spent the budget yet.
+      for (let i = 0; i < 35; i++) statuses.push((await optionsPost(req('options'))).status)
+
+      expect(statuses).toContain(200)
+      expect(statuses).toContain(429)
+    } finally {
+      if (prev === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prev
+    }
+  })
+})

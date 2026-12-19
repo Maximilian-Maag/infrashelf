@@ -24,6 +24,22 @@ import { logAudit } from '@/lib/audit'
 import { ok, err, type Result } from '@/lib/services/result'
 import { revokeAllSessionsOf } from '@/lib/services/sessions'
 
+/*
+ * A real bcrypt digest of a string nobody holds, compared against when there is
+ * no account password to compare against (#631).
+ *
+ * `checkLoginPassword` used to return in about a millisecond for an unknown
+ * address while a known one paid the full bcrypt cost, which enumerated accounts
+ * by response time — and the per-email limiter gives every distinct address its
+ * own budget, so mass probing was bounded only by wall-clock. Comparing against
+ * this digest makes both paths pay the same cost; the result is discarded
+ * because the missing account is refused regardless.
+ *
+ * A fixed digest rather than `hashSync` at module load, so importing this module
+ * does not block on a key derivation the process may never need.
+ */
+const DUMMY_PASSWORD_HASH = '$2b$12$eQjNcBe6CZwWesbJZezWVO533lQtYsd5KjsyL.g6u1.h8E/yPYdcK'
+
 export interface UserProfile {
   id: number
   email: string
@@ -162,11 +178,13 @@ export const checkLoginPassword = async (
     .limit(1)
 
   const user = rows[0]
+  // Derive even when there is nothing to verify against: an early return here is
+  // the account-enumeration oracle this closes (#631).
+  const valid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH)
   if (!user || !user.passwordHash) {
     return err(401, 'Invalid credentials')
   }
 
-  const valid = await bcrypt.compare(password, user.passwordHash)
   if (!valid) return err(401, 'Invalid credentials')
 
   /*
