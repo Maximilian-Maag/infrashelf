@@ -519,13 +519,20 @@ jobs:
       # Distinct blob filenames because both write into blob-report/ and the
       # merge job downloads the directory whole — same name twice would silently
       # keep one.
+      #
+      # `--grep-invert` matches the FULL test title, and only part of
+      # e2e/a11y.spec.ts lives under an "Accessibility" describe: the WCAG
+      # reflow cases sit under "Reflow (1.4.10) …" and the dialog case is
+      # "an open dialog fits a phone". Name all three (#644) so the shards
+      # exclude every test the dedicated a11y job already runs; `fits a phone`
+      # appears only in that spec, so nothing else is caught.
       - name: Run E2E tests (parallel specs)
         env:
           PLAYWRIGHT_BLOB_OUTPUT_FILE: blob-report/parallel-${{ matrix.shard }}.zip
         run: >-
           pnpm exec playwright test
           --project=chromium
-          --grep-invert "Accessibility"
+          --grep-invert "Accessibility|Reflow|fits a phone"
           --shard=${{ matrix.shard }}/${{ strategy.job-total }}
           --reporter=list,blob
 
